@@ -113,35 +113,72 @@ fn program_sources_are_recognised_by_name() {
     }
 }
 
-fn age_folder(folder: &Path, by: Duration) {
-    let mut options = std::fs::File::options();
-    #[cfg(unix)]
-    options.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
-    }
-    options.open(folder).unwrap().set_modified(SystemTime::now() - by).unwrap();
+#[test]
+fn leftover_scratch_files_are_removed_when_a_runner_opens_the_folder() {
+    let dir = TempDir::new().unwrap();
+    let (folder, file) = (dir.path().join(".scratch-folder"), dir.path().join(".scratch-p1"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("p1.cpp"), "").unwrap();
+    std::fs::write(&file, "").unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+
+    let runner = Runner::new(dir.path()).unwrap();
+    assert!(!folder.exists());
+    assert!(!file.exists());
+    assert!(other.exists());
+    drop(runner);
+}
+
+fn cache_text(build_folder: &Path) -> String {
+    std::fs::read_to_string(build_folder.join("results.cache")).unwrap()
+}
+
+fn mentions(cache: &str, source_code: &str) -> bool {
+    cache.contains(&format!("\"program\":{},", Compiler::detect().unwrap().program_hash(source_code)))
 }
 
 #[test]
-fn old_scratch_folders_are_removed() {
+fn results_of_removed_programs_are_dropped_from_the_cache() {
     let dir = TempDir::new().unwrap();
-    let (old, recent) = (dir.path().join(".scratch-old"), dir.path().join(".scratch-recent"));
-    for scratch in [&old, &recent] {
-        std::fs::create_dir_all(scratch).unwrap();
-        std::fs::write(scratch.join("p1.cpp"), "").unwrap();
-    }
-    let other = dir.path().join("other");
-    std::fs::create_dir_all(&other).unwrap();
-    for folder in [&old, &other] {
-        age_folder(folder, UNUSED_FILE_LIFETIME * 2);
-    }
+    let runner = Runner::new(dir.path()).unwrap();
+    run_on(&runner, HELLO_WORLD, "", Limits::default()).unwrap();
+    run_on(&runner, ECHO, "1", Limits::default()).unwrap();
+    drop(runner);
+    assert!(mentions(&cache_text(dir.path()), HELLO_WORLD));
+    age(&source_of(dir.path(), HELLO_WORLD), UNUSED_FILE_LIFETIME * 2);
+
     drop(Runner::new(dir.path()).unwrap());
-    assert!(!old.exists());
-    assert!(recent.exists());
-    assert!(other.exists());
+    let cache = cache_text(dir.path());
+    assert!(!mentions(&cache, HELLO_WORLD), "{cache}");
+    assert!(mentions(&cache, ECHO), "{cache}");
+    let runner = Runner::new(dir.path()).unwrap();
+    assert!(runner.spawn(ECHO, "1", Limits::default()).unwrap().is_cached());
+    assert!(!runner.spawn(HELLO_WORLD, "", Limits::default()).unwrap().is_cached());
+}
+
+#[test]
+fn results_of_programs_whose_source_is_gone_are_dropped_from_the_cache() {
+    let dir = TempDir::new().unwrap();
+    let runner = Runner::new(dir.path()).unwrap();
+    run_on(&runner, ECHO, "1", Limits::default()).unwrap();
+    drop(runner);
+    std::fs::remove_file(source_of(dir.path(), ECHO)).unwrap();
+
+    drop(Runner::new(dir.path()).unwrap());
+    assert!(!mentions(&cache_text(dir.path()), ECHO));
+}
+
+#[test]
+fn a_cache_with_nothing_stale_is_not_rewritten() {
+    let dir = TempDir::new().unwrap();
+    let runner = Runner::new(dir.path()).unwrap();
+    run_on(&runner, ECHO, "1", Limits::default()).unwrap();
+    drop(runner);
+    let cache = dir.path().join("results.cache");
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    std::fs::File::options().write(true).open(&cache).unwrap().set_modified(old).unwrap();
+
+    drop(Runner::new(dir.path()).unwrap());
+    assert!(cache.metadata().unwrap().modified().unwrap().elapsed().unwrap() > Duration::from_secs(1800));
 }

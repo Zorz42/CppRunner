@@ -1,15 +1,16 @@
 use crate::cache::{CACHE_FILE, Cacheable, Key, ResultCache};
 use crate::check::{accepts, check_hash, checked, tokens_match};
-use crate::compiler::{Compiler, SCRATCH_PREFIX, canonicalize, is_program_source};
+use crate::compiler::{Compiler, canonicalize, is_program_source};
 use crate::exec::run_executable;
+use crate::folder::FolderLock;
 use crate::result::{Output, improves_on, near_the_limit};
 use crate::{Check, Error, Limits, Result, RunResult};
 use log::{debug, warn};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
@@ -17,7 +18,7 @@ use std::time::{Duration, SystemTime};
 /// contention between parallel runs does not change verdicts.
 pub const MAX_DEFAULT_WORKERS: usize = 4;
 
-/// A compiled program or scratch folder not used for this long is removed when a runner is dropped.
+/// A compiled program not used for this long is removed when a runner is dropped.
 pub const UNUSED_FILE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -28,8 +29,18 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// written to while it runs on Windows.
 fn mark_used(source: &Path) {
     let marked = std::fs::File::options().write(true).open(source).and_then(|file| file.set_modified(SystemTime::now()));
-    if let Err(err) = marked {
-        warn!("Could not mark {} as used: {err}", source.display());
+    match marked {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => debug!("{} is gone, so it was not marked as used", source.display()),
+        Err(err) => warn!("Could not mark {} as used: {err}", source.display()),
+    }
+}
+
+/// Removes a file unless it is already gone.
+fn remove_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
     }
 }
 
@@ -57,9 +68,17 @@ struct Task {
 
 #[derive(Default)]
 struct Queue {
-    tasks: VecDeque<Task>,
+    /// Compiles start before runs, so that the programs of queued runs compile in parallel.
+    compiles: VecDeque<Task>,
+    runs: VecDeque<Task>,
     threads: usize,
     shutdown: bool,
+}
+
+impl Queue {
+    const fn tasks(&mut self, compile: bool) -> &mut VecDeque<Task> {
+        if compile { &mut self.compiles } else { &mut self.runs }
+    }
 }
 
 struct Shared {
@@ -77,7 +96,7 @@ impl Shared {
                 queue.threads -= 1;
                 return None;
             }
-            if let Some(task) = queue.tasks.pop_front() {
+            if let Some(task) = queue.compiles.pop_front().or_else(|| queue.runs.pop_front()) {
                 return Some(task);
             }
             queue = self.work.wait(queue).unwrap_or_else(PoisonError::into_inner);
@@ -89,6 +108,66 @@ impl Shared {
             if !task.cancelled.load(Ordering::Relaxed) {
                 (task.job)(&self.cache);
             }
+        }
+    }
+}
+
+/// A program this runner compiled or is compiling. Whatever needs it first compiles it, and whatever
+/// needs it meanwhile waits for that.
+struct Program {
+    hash: u64,
+    source_code: Box<str>,
+    executable: OnceLock<Result<Arc<Path>>>,
+}
+
+struct Programs {
+    compiler: Compiler,
+    build_folder: PathBuf,
+    known: Mutex<HashMap<u64, Arc<Program>>>,
+    marked: Mutex<HashSet<u64>>,
+}
+
+impl Programs {
+    fn hash(&self, source_code: &str) -> u64 {
+        self.compiler.program_hash(source_code)
+    }
+
+    /// The program, and whether it is new to this runner.
+    fn program(&self, hash: u64, source_code: &str) -> (Arc<Program>, bool) {
+        let mut known = lock(&self.known);
+        if let Some(program) = known.get(&hash) {
+            return (program.clone(), false);
+        }
+        let program = Arc::new(Program {
+            hash,
+            source_code: source_code.into(),
+            executable: OnceLock::new(),
+        });
+        known.insert(hash, program.clone());
+        (program, true)
+    }
+
+    /// Compiles the program unless it already is. A failed compile is forgotten, so that the next
+    /// spawn of the program tries again.
+    fn executable(&self, program: &Program) -> Result<Arc<Path>> {
+        let executable = program.executable.get_or_init(|| {
+            let compiled = self.compiler.compile_cached(&self.build_folder, &program.source_code)?;
+            self.mark_used(program.hash, &compiled.source);
+            Ok(compiled.executable.into())
+        });
+        executable.as_ref().map(Arc::clone).map_err(|err| {
+            let mut known = lock(&self.known);
+            if known.get(&program.hash).is_some_and(|known| std::ptr::eq(Arc::as_ptr(known), program)) {
+                known.remove(&program.hash);
+            }
+            err.duplicate()
+        })
+    }
+
+    /// Marks a program used, once per runner.
+    fn mark_used(&self, hash: u64, source: &Path) {
+        if lock(&self.marked).insert(hash) {
+            mark_used(source);
         }
     }
 }
@@ -138,8 +217,11 @@ impl<T> Drop for RunHandle<T> {
 
 /// Compiles C++ programs into a build folder and runs them.
 ///
-/// Programs are named by their source and compiled the first time they are used. Compiled programs
-/// and small results stay in the build folder for later runners, which may be in other processes.
+/// Programs are named by their source. The first run of a program queues compiling it, ahead of
+/// every queued run, so that programs compile in parallel on the workers and `spawn` returns at once.
+/// A compile error is returned by the [`wait`](RunHandle::wait) of each run of the program; use
+/// [`compile`](Self::compile) to get it sooner. Compiled programs and small results stay in the build
+/// folder for later runners. One runner at a time uses a build folder, until it is dropped.
 /// Dropping a runner, once its runs have ended, removes the programs no runner used for a week.
 /// Every method takes `&self`, so a runner can be shared between threads.
 ///
@@ -162,38 +244,46 @@ impl<T> Drop for RunHandle<T> {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub struct Runner {
-    compiler: Compiler,
-    build_folder: PathBuf,
+    programs: Arc<Programs>,
     caching: AtomicBool,
     timing_retries: AtomicUsize,
-    executables: Mutex<HashMap<u64, Arc<Path>>>,
     shared: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
+    /// Last, so that the folder is released once everything else is done with it.
+    _folder: FolderLock,
 }
 
 impl Runner {
-    /// Uses `build_folder`, created if missing, and the compiler `GCC_PATH` names.
+    /// Uses `build_folder`, created if missing, and the compiler `GCC_PATH` names. While a runner in
+    /// another process uses the folder, this waits for it to be dropped; a runner in this process
+    /// using it is an [`Error::Io`], as waiting for it could hang.
     pub fn new(build_folder: &Path) -> Result<Self> {
+        let compiler = Compiler::detect()?;
         std::fs::create_dir_all(build_folder).map_err(Error::io(build_folder))?;
         let build_folder = canonicalize(build_folder)?;
+        let folder = FolderLock::acquire(&build_folder)?;
         let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(MAX_DEFAULT_WORKERS);
         Ok(Self {
-            compiler: Compiler::detect()?,
             caching: AtomicBool::new(true),
             timing_retries: AtomicUsize::new(0),
-            executables: Mutex::new(HashMap::new()),
             shared: Arc::new(Shared {
                 queue: Mutex::new(Queue::default()),
                 work: Condvar::new(),
                 workers: AtomicUsize::new(workers),
-                cache: ResultCache::new(build_folder.join(CACHE_FILE)),
+                cache: ResultCache::load(build_folder.join(CACHE_FILE)),
             }),
             threads: Mutex::new(Vec::new()),
-            build_folder,
+            programs: Arc::new(Programs {
+                compiler,
+                build_folder,
+                known: Mutex::new(HashMap::new()),
+                marked: Mutex::new(HashSet::new()),
+            }),
+            _folder: folder,
         })
     }
 
-    /// Sets how many programs run at once; at least one.
+    /// Sets how many programs compile or run at once; at least one.
     pub fn set_workers(&self, workers: usize) {
         self.shared.workers.store(workers.max(1), Ordering::Relaxed);
         self.shared.work.notify_all();
@@ -213,65 +303,108 @@ impl Runner {
         self.timing_retries.store(retries, Ordering::Relaxed);
     }
 
-    fn executable(&self, source_code: &str) -> Result<(u64, Arc<Path>)> {
-        let hash = self.compiler.program_hash(source_code);
-        if let Some(executable) = lock(&self.executables).get(&hash) {
-            return Ok((hash, executable.clone()));
-        }
-        let compiled = self.compiler.compile_cached(&self.build_folder, source_code)?;
-        mark_used(&compiled.source);
-        let executable: Arc<Path> = compiled.executable.into();
-        lock(&self.executables).insert(hash, executable.clone());
-        Ok((hash, executable))
+    /// Compiles `source_code` now, in this thread, unless this runner already did. Runs compile their
+    /// program when needed, so this is only for getting compile errors before running, or for
+    /// compiling ahead of time.
+    pub fn compile(&self, source_code: &str) -> Result<()> {
+        let (program, _new) = self.programs.program(self.programs.hash(source_code), source_code);
+        self.programs.executable(&program).map(drop)
     }
 
-    /// Queues a run of `source_code` on `input`, compiling it first if needed. Runs start in the
-    /// order they are queued. A cached result is returned without running the program.
+    /// Queues a run of `source_code` on `input`, and compiling it first if this runner has not yet.
+    /// Runs start in the order they are queued. A cached result is returned without compiling or
+    /// running the program. A compile error is returned by [`wait`](RunHandle::wait); `spawn` only
+    /// fails if no worker thread could be started.
     pub fn spawn<I: Into<Arc<str>>>(&self, source_code: &str, input: I, limits: Limits) -> Result<RunHandle> {
         let input = input.into();
-        let (hash, executable) = self.executable(source_code)?;
+        let hash = self.programs.hash(source_code);
         let key = Key::new(hash, &input, limits);
-        self.queue_measured(key, limits, move || run_executable(&executable, &[], &input, limits))
+        if let Some(cached) = self.cached(&key, &[hash]) {
+            return Ok(cached);
+        }
+        let program = self.program(hash, source_code)?;
+        let programs = self.programs.clone();
+        self.queue_measured(key, limits, move || run_executable(&programs.executable(&program)?, &[], &input, limits))
     }
 
     /// As [`spawn`](Self::spawn), but the output is checked against `answer`, and only whether it
-    /// was accepted is kept. That is small, so checked runs are always cached.
+    /// was accepted is kept. That is small, so checked runs are always cached. A checker program is
+    /// compiled before the run starts.
     pub fn spawn_checked<I: Into<Arc<str>>, A: Into<Arc<str>>>(&self, source_code: &str, input: I, answer: A, check: &Check, limits: Limits) -> Result<RunHandle<RunResult<bool>>> {
         let (input, answer) = (input.into(), answer.into());
-        let (hash, executable) = self.executable(source_code)?;
-        let checker = self.checker(check)?;
-        let key = Key::checked(hash, &input, check_hash(checker.as_ref().map_or(0, |&(hash, _)| hash), &answer), limits);
-        let build_folder = self.build_folder.clone();
+        let hash = self.programs.hash(source_code);
+        let checker_hash = Self::checker_source(check).map(|checker| self.programs.hash(checker));
+        let key = Key::checked(hash, &input, check_hash(checker_hash.unwrap_or(0), &answer), limits);
+        if let Some(cached) = self.cached(&key, &[Some(hash), checker_hash].into_iter().flatten().collect::<Vec<_>>()) {
+            return Ok(cached);
+        }
+        let program = self.program(hash, source_code)?;
+        let checker = match (checker_hash, Self::checker_source(check)) {
+            (Some(hash), Some(source_code)) => Some(self.program(hash, source_code)?),
+            _ => None,
+        };
+        let programs = self.programs.clone();
         self.queue_measured(key, limits, move || {
-            let checker = checker.as_ref().map(|(_, checker)| &**checker);
-            checked(run_executable(&executable, &[], &input, limits)?, |output| accepts(checker, &build_folder, &input, &answer, output))
+            let checker = checker.as_ref().map(|checker| programs.executable(checker)).transpose()?;
+            let output = run_executable(&programs.executable(&program)?, &[], &input, limits)?;
+            checked(output, |output| accepts(checker.as_deref(), &programs.build_folder, &input, &answer, output))
         })
     }
 
     /// Queues checking `output` against `answer`: whether `check` accepts it. Only a checker program
-    /// is really queued.
+    /// is really queued, compiled first if this runner has not yet.
     pub fn spawn_check<I: Into<Arc<str>>, A: Into<Arc<str>>, O: Into<Arc<str>>>(&self, check: &Check, input: I, answer: A, output: O) -> Result<RunHandle<bool>> {
         let (input, answer, output) = (input.into(), answer.into(), output.into());
-        let Some((_, checker)) = self.checker(check)? else {
+        let Some(source_code) = Self::checker_source(check) else {
             return Ok(RunHandle::finished(tokens_match(&output, &answer), false));
         };
-        let build_folder = self.build_folder.clone();
-        self.queue(move |_cache| accepts(Some(&checker), &build_folder, &input, &answer, &output))
+        let checker = self.program(self.programs.hash(source_code), source_code)?;
+        let programs = self.programs.clone();
+        self.queue(move |_cache| accepts(Some(&programs.executable(&checker)?), &programs.build_folder, &input, &answer, &output))
     }
 
-    fn checker(&self, check: &Check) -> Result<Option<(u64, Arc<Path>)>> {
+    const fn checker_source(check: &Check) -> Option<&str> {
         match check {
-            Check::Tokens => Ok(None),
-            Check::Program(source_code) => self.executable(source_code).map(Some),
+            Check::Tokens => None,
+            Check::Program(source_code) => Some(source_code.as_str()),
         }
     }
 
-    /// Returns the cached result, or queues `run`, retrying it near the time limit, and caches what it gives.
+    /// The program, with its compile queued if it is new to this runner.
+    fn program(&self, hash: u64, source_code: &str) -> Result<Arc<Program>> {
+        let (program, new) = self.programs.program(hash, source_code);
+        if new {
+            let (programs, compiled) = (self.programs.clone(), program.clone());
+            let compile = move |_cache: &ResultCache| {
+                let _ = catch_unwind(AssertUnwindSafe(|| programs.executable(&compiled)));
+            };
+            self.push(
+                true,
+                Task {
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    job: Box::new(compile),
+                },
+            )?;
+        }
+        Ok(program)
+    }
+
+    /// The cached result of `key`, if caching is on. Using a cached result counts as using the
+    /// programs it came from.
+    fn cached<T: Cacheable>(&self, key: &Key, programs: &[u64]) -> Option<RunHandle<RunResult<T>>> {
+        if !self.caching.load(Ordering::Relaxed) {
+            return None;
+        }
+        let cached = self.shared.cache.get(key)?;
+        for &hash in programs {
+            self.programs.mark_used(hash, &Compiler::source_path(&self.programs.build_folder, hash));
+        }
+        Some(RunHandle::finished(cached, true))
+    }
+
+    /// Queues `run`, retrying it near the time limit, and caches what it gives.
     fn queue_measured<T: Cacheable + Output + Send + 'static, F: FnMut() -> Result<RunResult<T>> + Send + 'static>(&self, key: Key, limits: Limits, run: F) -> Result<RunHandle<RunResult<T>>> {
         let caching = self.caching.load(Ordering::Relaxed);
-        if caching && let Some(cached) = self.shared.cache.get(&key) {
-            return Ok(RunHandle::finished(cached, true));
-        }
         let retries = self.timing_retries.load(Ordering::Relaxed);
         self.queue(move |cache| {
             let result = best_of(retries, limits, run)?;
@@ -289,11 +422,19 @@ impl Runner {
             let result = catch_unwind(AssertUnwindSafe(|| work(cache))).unwrap_or_else(|_panic| Err(Error::run_failed("the worker thread panicked")));
             let _ = sender.send(result);
         };
+        self.push(
+            false,
+            Task {
+                cancelled: cancelled.clone(),
+                job: Box::new(job),
+            },
+        )?;
+        Ok(RunHandle { receiver, cancelled, cached: false })
+    }
+
+    fn push(&self, compile: bool, task: Task) -> Result<()> {
         let mut queue = lock(&self.shared.queue);
-        queue.tasks.push_back(Task {
-            cancelled: cancelled.clone(),
-            job: Box::new(job),
-        });
+        queue.tasks(compile).push_back(task);
         if queue.threads < self.shared.workers.load(Ordering::Relaxed) {
             let shared = self.shared.clone();
             match std::thread::Builder::new().name("cpprunner-worker".to_owned()).spawn(move || shared.work()) {
@@ -302,7 +443,7 @@ impl Runner {
                     lock(&self.threads).push(thread);
                 }
                 Err(err) if queue.threads == 0 => {
-                    queue.tasks.pop_back();
+                    queue.tasks(compile).pop_back();
                     return Err(Error::run_failed(format!("could not start a worker thread: {err}")));
                 }
                 Err(err) => warn!("Could not start another worker thread: {err}"),
@@ -310,32 +451,28 @@ impl Runner {
         }
         drop(queue);
         self.shared.work.notify_one();
-        Ok(RunHandle { receiver, cancelled, cached: false })
+        Ok(())
     }
 
-    /// A program's executable goes before its source, so that one still running elsewhere keeps its
-    /// source and is tried again next time. A scratch folder that old belongs to no live compile.
+    /// Removes the programs unused for a week, with their cached results.
     fn remove_unused_files(&self) {
-        let Ok(entries) = std::fs::read_dir(&self.build_folder) else { return };
-        for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
-            if unused_for(&path).is_none_or(|unused| unused < UNUSED_FILE_LIFETIME) {
-                continue;
-            }
-            let removed = if is_program_source(&path) {
-                match std::fs::remove_file(Compiler::executable_path(&path)) {
-                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(err),
-                    _ => std::fs::remove_file(&path),
+        let build_folder = &self.programs.build_folder;
+        if let Ok(entries) = std::fs::read_dir(build_folder) {
+            for source in entries.filter_map(|entry| Some(entry.ok()?.path())).filter(|path| is_program_source(path)) {
+                if unused_for(&source).is_none_or(|unused| unused < UNUSED_FILE_LIFETIME) {
+                    continue;
                 }
-            } else if path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH_PREFIX)) {
-                std::fs::remove_dir_all(&path)
-            } else {
-                continue;
-            };
-            match removed {
-                Ok(()) => debug!("Removed {}, unused for over a week", path.display()),
-                Err(err) => warn!("Could not remove {} from the build folder: {err}", path.display()),
+                let removed = remove_file(&Compiler::executable_path(&source)).and_then(|()| remove_file(&source));
+                match removed {
+                    Ok(()) => debug!("Removed {}, unused for over a week", source.display()),
+                    Err(err) => warn!("Could not remove {} from the build folder: {err}", source.display()),
+                }
             }
         }
+        let mut present = HashMap::new();
+        self.shared
+            .cache
+            .compact(|hash| *present.entry(hash).or_insert_with(|| Compiler::source_path(build_folder, hash).exists()));
     }
 }
 
@@ -344,7 +481,7 @@ impl Drop for Runner {
         let unstarted = {
             let mut queue = lock(&self.shared.queue);
             queue.shutdown = true;
-            std::mem::take(&mut queue.tasks)
+            (std::mem::take(&mut queue.compiles), std::mem::take(&mut queue.runs))
         };
         drop(unstarted);
         self.shared.work.notify_all();

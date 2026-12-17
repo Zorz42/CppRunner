@@ -1,5 +1,5 @@
 use crate::cache::MAX_CACHED_OUTPUT_BYTES;
-use crate::tests::common::{ECHO, HELLO_WORLD, assert_output, binaries_in, files_in, limits, logging_echo, precompile, run_on, runner, runs_logged};
+use crate::tests::common::{ECHO, HELLO_WORLD, assert_output, binaries_in, limits, logging_echo, precompile, run_on, runner, runs_logged};
 use crate::{Error, Limits, RunHandle, RunResult, Runner};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -28,7 +28,52 @@ fn compile_error() {
     let (_dir, runner) = runner();
     let faulty = "int main() { compile error here }";
     assert!(matches!(run_on(&runner, faulty, "", limits(1000)), Err(Error::CompilerError { .. })));
-    assert!(matches!(runner.spawn(faulty, "", limits(1000)), Err(Error::CompilerError { .. })));
+    assert!(matches!(runner.spawn(faulty, "", limits(1000)).unwrap().wait(), Err(Error::CompilerError { .. })));
+    assert!(matches!(runner.compile(faulty), Err(Error::CompilerError { .. })));
+}
+
+#[test]
+fn every_queued_run_of_a_program_that_does_not_compile_gets_the_error() {
+    let (_dir, runner) = runner();
+    let faulty = "int main() { compile error here }";
+    let handles: Vec<_> = (0..3).map(|i| runner.spawn(faulty, i.to_string(), limits(1000)).unwrap()).collect();
+    for handle in handles {
+        assert!(matches!(handle.wait(), Err(Error::CompilerError { .. })));
+    }
+    assert!(matches!(run_on(&runner, faulty, "later", limits(1000)), Err(Error::CompilerError { .. })));
+}
+
+#[test]
+fn spawn_returns_before_the_program_is_compiled() {
+    let (dir, runner) = runner();
+    let handle = runner.spawn(ECHO, "5", limits(1000)).unwrap();
+    assert_eq!(binaries_in(dir.path()).len(), 0);
+    assert_output(&handle.wait().unwrap(), "5");
+    assert_eq!(binaries_in(dir.path()).len(), 1);
+}
+
+#[test]
+fn compile_compiles_ahead_of_running() {
+    let (dir, runner) = runner();
+    runner.compile(ECHO).unwrap();
+    assert_eq!(binaries_in(dir.path()).len(), 1);
+    runner.compile(ECHO).unwrap();
+    assert_output(&run_on(&runner, ECHO, "5", limits(1000)).unwrap(), "5");
+    assert_eq!(binaries_in(dir.path()).len(), 1);
+}
+
+#[test]
+fn a_cached_result_needs_no_compiling() {
+    let dir = TempDir::new().unwrap();
+    assert_output(&run_on(&Runner::new(dir.path()).unwrap(), ECHO, "5", limits(1000)).unwrap(), "5");
+    std::fs::remove_file(&binaries_in(dir.path())[0]).unwrap();
+
+    let runner = Runner::new(dir.path()).unwrap();
+    let handle = runner.spawn(ECHO, "5", limits(1000)).unwrap();
+    assert!(handle.is_cached());
+    assert_output(&handle.wait().unwrap(), "5");
+    drop(runner);
+    assert_eq!(binaries_in(dir.path()).len(), 0);
 }
 
 #[test]
@@ -79,20 +124,33 @@ fn build_folder_is_created() {
 }
 
 #[test]
-fn runners_sharing_a_build_folder() {
+fn a_second_runner_on_a_build_folder_in_this_process_is_an_error() {
     let dir = TempDir::new().unwrap();
-    let workers: Vec<_> = (0..8)
-        .map(|_| {
-            let build_folder = dir.path().to_path_buf();
-            std::thread::spawn(move || run_on(&Runner::new(&build_folder)?, HELLO_WORLD, "", limits(5000)))
-        })
-        .collect();
+    let runner = Runner::new(dir.path()).unwrap();
+    let nested = dir.path().join("a").join("..");
+    assert!(matches!(Runner::new(&nested), Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::ResourceBusy));
+    drop(Runner::new(&dir.path().join("other")).unwrap());
+    drop(runner);
 
-    for worker in workers {
-        assert_output(&worker.join().unwrap().unwrap(), "Hello, World!");
-    }
-    let files: Vec<_> = files_in(dir.path()).into_iter().filter(|path| path.file_name().unwrap() != "results.cache").collect();
-    assert_eq!(files.len(), 2, "{files:?}");
+    let reopened = Runner::new(dir.path()).unwrap();
+    assert_output(&run_on(&reopened, HELLO_WORLD, "", limits(5000)).unwrap(), "Hello, World!");
+}
+
+#[test]
+fn a_runner_waits_while_another_process_holds_the_build_folder() {
+    let dir = TempDir::new().unwrap();
+    let lock = std::fs::File::create(dir.path().join(crate::folder::LOCK_FILE)).unwrap();
+    lock.lock().unwrap();
+    let start = Instant::now();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        lock.unlock().unwrap();
+    });
+
+    let runner = Runner::new(dir.path()).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(300), "took {:?}", start.elapsed());
+    release.join().unwrap();
+    drop(runner);
 }
 
 #[test]
@@ -270,6 +328,7 @@ fn cancelling_a_finished_run_changes_nothing() {
 fn dropping_the_runner_cancels_queued_runs() {
     let (_dir, runner) = runner();
     runner.set_workers(1);
+    runner.compile(SLEEP_300_MS).unwrap();
     let blocker = runner.spawn(SLEEP_300_MS, "blocker", limits(1000)).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     let queued = runner.spawn(SLEEP_300_MS, "queued", limits(1000)).unwrap();

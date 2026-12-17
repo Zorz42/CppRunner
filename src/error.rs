@@ -57,6 +57,24 @@ impl Error {
         |source| Self::Io { source, path: path.to_path_buf() }
     }
 
+    /// A copy, for an error that ends several runs. An I/O error keeps its kind and message.
+    pub(crate) fn duplicate(&self) -> Self {
+        match self {
+            Self::Io { source, path } => Self::Io {
+                source: std::io::Error::new(source.kind(), source.to_string()),
+                path: path.clone(),
+            },
+            Self::CompilerNotFound => Self::CompilerNotFound,
+            Self::CompilerError { stderr, stdout } => Self::CompilerError {
+                stderr: stderr.clone(),
+                stdout: stdout.clone(),
+            },
+            Self::RunFailed { details } => Self::RunFailed { details: details.clone() },
+            Self::CheckerFailed { details } => Self::CheckerFailed { details: details.clone() },
+            Self::Cancelled => Self::Cancelled,
+        }
+    }
+
     pub(crate) fn run_failed(details: impl Into<String>) -> Self {
         Self::RunFailed { details: details.into() }
     }

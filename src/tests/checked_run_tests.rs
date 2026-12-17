@@ -167,10 +167,10 @@ fn a_checker_that_fails_is_not_cached() {
 }
 
 #[test]
-fn a_checker_that_does_not_compile_is_reported_when_queued() {
+fn a_checker_that_does_not_compile_is_reported_when_waited_for() {
     let (_dir, runner) = runner();
     let broken = Check::Program("int main() { syntax error }".to_owned());
-    let result = runner.spawn_checked(ECHO, "1", "1", &broken, Limits::default());
+    let result = runner.spawn_checked(ECHO, "1", "1", &broken, Limits::default()).unwrap().wait();
     assert!(matches!(result, Err(Error::CompilerError { .. })), "{:?}", result.err());
 }
 

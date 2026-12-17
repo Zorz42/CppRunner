@@ -64,15 +64,6 @@ fn has_static_libraries(compiler: &Path) -> bool {
     })
 }
 
-/// On Windows the rename fails while `destination` is open, but names are content hashes, so an
-/// existing `destination` is already correct.
-pub fn install(scratch: &Path, destination: &Path) -> Result<()> {
-    std::fs::rename(scratch, destination).or_else(|err| {
-        let _ = std::fs::remove_file(scratch);
-        if destination.exists() { Ok(()) } else { Err(Error::io(destination)(err)) }
-    })
-}
-
 pub fn is_program_source(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     name.strip_prefix('p')
@@ -98,6 +89,11 @@ impl Compiler {
             path,
             links_statically: OnceLock::new(),
         })
+    }
+
+    /// Where the source of the program with this [`program_hash`](Self::program_hash) is kept.
+    pub fn source_path(build_folder: &Path, hash: u64) -> PathBuf {
+        build_folder.join(format!("p{hash}.cpp"))
     }
 
     pub fn executable_path(source: &Path) -> PathBuf {
@@ -137,21 +133,19 @@ impl Compiler {
         stable_hash(&[source_code.as_bytes(), self.path.as_os_str().as_encoded_bytes(), env!("CARGO_PKG_VERSION").as_bytes()])
     }
 
-    /// Compiles in a private scratch folder and renames the results into place, so that threads and
-    /// processes sharing the build folder never see half-written files.
+    /// The executable is written under a scratch name and renamed into place, so that a compile cut
+    /// short never leaves a file that looks compiled. Only the runner holding the build folder calls
+    /// this, at most once per program at a time.
     pub fn compile_cached(&self, build_folder: &Path, source_code: &str) -> Result<CompiledProgram> {
         let hash = self.program_hash(source_code);
-        let source = build_folder.join(format!("p{hash}.cpp"));
+        let source = Self::source_path(build_folder, hash);
         let executable = Self::executable_path(&source);
         if !executable.exists() {
             trace!("Compiling: {}", executable.display());
-            let scratch = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir_in(build_folder).map_err(Error::io(build_folder))?;
-            let scratch_source = scratch.path().join(format!("p{hash}.cpp"));
-            std::fs::write(&scratch_source, source_code).map_err(Error::io(&scratch_source))?;
-            let scratch_executable = Self::executable_path(&scratch_source);
-            let compiled = self.compile(&scratch_source, &scratch_executable).and_then(|()| install(&scratch_executable, &executable));
-            install(&scratch_source, &source)?;
-            compiled?;
+            std::fs::write(&source, source_code).map_err(Error::io(&source))?;
+            let scratch = Self::executable_path(&build_folder.join(format!("{SCRATCH_PREFIX}p{hash}")));
+            self.compile(&source, &scratch)?;
+            std::fs::rename(&scratch, &executable).map_err(Error::io(&executable))?;
         }
         Ok(CompiledProgram { source, executable })
     }

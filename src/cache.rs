@@ -1,3 +1,4 @@
+use crate::compiler::SCRATCH_PREFIX;
 use crate::hash::stable_hash;
 use crate::result::improves_on;
 use crate::{Limits, RunResult};
@@ -6,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::Write as _;
-use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub const CACHE_FILE: &str = "results.cache";
 pub const MAX_CACHED_OUTPUT_BYTES: usize = 64;
@@ -88,54 +89,94 @@ impl Cacheable for bool {
     }
 }
 
-/// Results of earlier runs, appended to a file in the build folder that several processes may share.
-/// Of two results for the same run, the better is kept.
+/// Results of earlier runs, appended to a file in the build folder, which only this cache's runner
+/// uses. Of two results for the same run, the better is kept.
 pub struct ResultCache {
     path: PathBuf,
-    entries: OnceLock<Mutex<HashMap<Key, Entry>>>,
+    state: Mutex<State>,
 }
 
-fn keep_better(entries: &mut HashMap<Key, Entry>, key: Key, entry: Entry) -> bool {
-    if entries.get(&key).is_some_and(|old| !entry.improves_on(old)) {
-        return false;
+/// The results, and how many lines the file has: more than results once some are superseded,
+/// unreadable or dropped.
+struct State {
+    entries: HashMap<Key, Entry>,
+    lines: usize,
+}
+
+impl State {
+    fn keep_better(&mut self, key: Key, entry: Entry) -> bool {
+        if self.entries.get(&key).is_some_and(|old| !entry.improves_on(old)) {
+            return false;
+        }
+        self.entries.insert(key, entry);
+        true
     }
-    entries.insert(key, entry);
-    true
+}
+
+fn to_line(key: &Key, entry: &Entry) -> Option<String> {
+    let mut line = serde_json::to_string(&(key, entry)).ok()?;
+    line.push('\n');
+    Some(line)
 }
 
 impl ResultCache {
-    pub const fn new(path: PathBuf) -> Self {
-        Self { path, entries: OnceLock::new() }
+    pub fn load(path: PathBuf) -> Self {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut state = State { entries: HashMap::new(), lines: 0 };
+        for line in text.lines() {
+            state.lines += 1;
+            if let Some((key, entry)) = parse_line(line) {
+                state.keep_better(key, entry);
+            }
+        }
+        Self { path, state: Mutex::new(state) }
     }
 
-    fn entries(&self) -> &Mutex<HashMap<Key, Entry>> {
-        self.entries.get_or_init(|| {
-            let text = std::fs::read_to_string(&self.path).unwrap_or_default();
-            let mut entries = HashMap::new();
-            for (key, entry) in text.lines().filter_map(parse_line) {
-                keep_better(&mut entries, key, entry);
-            }
-            Mutex::new(entries)
-        })
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn get<T: Cacheable>(&self, key: &Key) -> Option<RunResult<T>> {
-        T::from_entry(self.entries().lock().ok()?.get(key)?.clone())
+        T::from_entry(self.state().entries.get(key)?.clone())
     }
 
-    /// Writes while holding the lock, so that lines from this process never interleave.
+    /// Appends while holding the lock, so that lines from different threads never interleave.
     pub fn insert<T: Cacheable>(&self, key: Key, result: &RunResult<T>) {
         let Some(entry) = T::entry(result) else { return };
-        let Ok(mut line) = serde_json::to_string(&(key, &entry)) else { return };
-        line.push('\n');
-        let Ok(mut entries) = self.entries().lock() else { return };
-        if !keep_better(&mut entries, key, entry) {
+        let Some(line) = to_line(&key, &entry) else { return };
+        let mut state = self.state();
+        if !state.keep_better(key, entry) {
             return;
         }
         let written = OpenOptions::new().create(true).append(true).open(&self.path).and_then(|mut file| file.write_all(line.as_bytes()));
-        if let Err(err) = written {
-            warn!("Could not write to the result cache {}: {err}", self.path.display());
+        match written {
+            Ok(()) => state.lines += 1,
+            Err(err) => warn!("Could not write to the result cache {}: {err}", self.path.display()),
         }
+    }
+
+    /// Forgets the results of programs `keep` turns down, then rewrites the file if it has lines that
+    /// are no longer results. The new file replaces the old in one rename, so a runner that does not
+    /// end meanwhile leaves the old one whole.
+    pub fn compact<F: FnMut(u64) -> bool>(&self, mut keep: F) {
+        let mut state = self.state();
+        state.entries.retain(|key, _| keep(key.program));
+        if state.lines == state.entries.len() {
+            return;
+        }
+        let text: String = state.entries.iter().filter_map(|(key, entry)| to_line(key, entry)).collect();
+        match self.replace_file(&text) {
+            Ok(()) => state.lines = state.entries.len(),
+            Err(err) => warn!("Could not compact the result cache {}: {err}", self.path.display()),
+        }
+    }
+
+    fn replace_file(&self, text: &str) -> std::io::Result<()> {
+        let folder = self.path.parent().unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempfile_in(folder)?;
+        file.write_all(text.as_bytes())?;
+        file.persist(&self.path)?;
+        Ok(())
     }
 }
 

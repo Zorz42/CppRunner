@@ -6,6 +6,7 @@ mod check;
 mod compiler;
 mod error;
 mod exec;
+mod folder;
 mod hash;
 mod limits;
 mod result;
