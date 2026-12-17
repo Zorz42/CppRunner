@@ -225,3 +225,29 @@ fn time_limit_beats_memory_limit() {
     let source = "#include <vector>\nint main() { std::vector<char> v(200 << 20, 1); volatile char* p = v.data(); while (p[0]) {} }";
     assert_eq!(run_with(source, "", Limits::new().with_time_ms(500).with_memory_mb(64)), RunResult::TimedOut);
 }
+
+#[test]
+fn the_largest_limits_mean_no_limit() {
+    let unlimited = Limits {
+        time_ms: u64::MAX,
+        memory_kb: Some(u64::MAX),
+        output_bytes: u64::MAX,
+    };
+    assert_output(&run_with(ECHO, "5", unlimited), "5");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_forked_child_does_not_hold_up_the_run() {
+    let source = "#include <iostream>\n#include <unistd.h>
+        int main() { if (fork() == 0) { sleep(30); return 0; } std::cout << \"parent\" << std::flush; }";
+    let result = run_within(Duration::from_secs(15), "a run whose child sleeps", move || run_with(source, "", Limits::new()));
+    assert_output(&result, "parent");
+}
+
+#[test]
+#[cfg(unix)]
+fn a_program_killed_at_once_did_not_time_out() {
+    let source = "#include <csignal>\nint main() { raise(SIGKILL); }";
+    assert_eq!(run_with(source, "", Limits::new()), RunResult::Signal(9));
+}

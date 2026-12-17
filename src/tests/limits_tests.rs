@@ -48,3 +48,15 @@ fn builders_set_fields() {
         }
     );
 }
+
+#[test]
+fn limit_arithmetic_saturates() {
+    assert_eq!(Limits::new().with_memory_mb(u64::MAX).memory_kb, Some(u64::MAX));
+    let unlimited = Limits {
+        time_ms: u64::MAX,
+        memory_kb: Some(u64::MAX),
+        output_bytes: u64::MAX,
+    };
+    assert_eq!(unlimited.memory_cap_bytes(), Some(u64::MAX));
+    assert!(unlimited.wall_clock() > Duration::from_secs(1 << 40));
+}

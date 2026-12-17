@@ -5,7 +5,7 @@ use log::warn;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
-use std::io::Write as _;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -98,10 +98,21 @@ impl ResultCache {
         if !keep_better(&mut entries, key, entry) {
             return;
         }
-        let written = OpenOptions::new().create(true).append(true).open(&self.path).and_then(|mut file| file.write_all(line.as_bytes()));
-        if let Err(err) = written {
+        if let Err(err) = self.append(&line) {
             warn!("Could not write to the result cache {}: {err}", self.path.display());
         }
+    }
+
+    /// A run cut short may leave half a line, which `line` must not continue.
+    fn append(&self, line: &str) -> std::io::Result<()> {
+        let mut file = OpenOptions::new().create(true).read(true).append(true).open(&self.path)?;
+        let mut last = *b"\n";
+        if let Some(last_byte) = file.metadata()?.len().checked_sub(1) {
+            file.seek(SeekFrom::Start(last_byte))?;
+            file.read_exact(&mut last)?;
+        }
+        let separator = if last == *b"\n" { "" } else { "\n" };
+        file.write_all(format!("{separator}{line}").as_bytes())
     }
 
     /// Rewrites the file without the results of programs `keep` turns down and without lines it

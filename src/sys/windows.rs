@@ -37,10 +37,10 @@ impl Job {
 
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_TIME;
-        info.BasicLimitInformation.PerProcessUserTimeLimit = ((limits.cpu_seconds() + 5) * 10_000_000) as i64;
+        info.BasicLimitInformation.PerProcessUserTimeLimit = i64::try_from((limits.cpu_seconds() + 5).saturating_mul(10_000_000)).unwrap_or(i64::MAX);
         if let Some(cap) = limits.memory_cap_bytes() {
             info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-            info.ProcessMemoryLimit = cap as usize;
+            info.ProcessMemoryLimit = usize::try_from(cap).unwrap_or(usize::MAX);
         }
         unsafe {
             SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), size_of_val(&info) as u32);
@@ -71,10 +71,10 @@ fn cpu_time_ms(process: HANDLE) -> u64 {
     if ok == 0 { 0 } else { (ticks(kernel) + ticks(user)) / 10_000 }
 }
 
-pub fn wait(program: &mut Child, limits: Limits, deadline: Instant) -> io::Result<Usage> {
+pub fn wait(program: &mut Child, limits: Limits, deadline: Option<Instant>) -> io::Result<Usage> {
     let process = program.as_raw_handle();
     let job = Job::new(process, limits);
-    let cpu_limit_ms = limits.cpu_seconds() * 1000;
+    let cpu_limit_ms = limits.cpu_seconds().saturating_mul(1000);
     let start = Instant::now();
     let failure = loop {
         if let Some(status) = program.try_wait()? {
@@ -83,7 +83,7 @@ pub fn wait(program: &mut Child, limits: Limits, deadline: Instant) -> io::Resul
                 code => Some(RunResult::ExitCode(code.unwrap_or(-1))),
             };
         }
-        if cpu_time_ms(process) > cpu_limit_ms || Instant::now() >= deadline {
+        if cpu_time_ms(process) > cpu_limit_ms || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             let _ = program.kill();
             program.wait()?;
             break Some(RunResult::TimedOut);

@@ -1,7 +1,7 @@
 use crate::compiler::{Compiler, canonicalize, is_program_source};
 use crate::runner::UNUSED_FILE_LIFETIME;
 use crate::tests::common::{ECHO, HELLO_WORLD, logging_echo, precompile, run_on, runs_logged};
-use crate::{Limits, Runner};
+use crate::{Limits, RunResult, Runner};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use tempfile::TempDir;
@@ -184,4 +184,18 @@ fn the_cache_is_not_rewritten_when_no_program_is_removed() {
 
     drop(Runner::new(dir.path()).unwrap());
     assert_eq!(cache_text(dir.path()), before);
+}
+
+#[test]
+fn a_long_lived_runner_survives_other_runners_cleaning_up() {
+    let dir = TempDir::new().unwrap();
+    let runner = Runner::new(dir.path()).unwrap();
+    runner.set_result_cache(false);
+    assert!(matches!(run_on(&runner, HELLO_WORLD, "", Limits::new()), Ok(RunResult::Ok { .. })));
+
+    // A week later, without this runner having marked the program used since, another runner is dropped.
+    age(&source_of(dir.path(), HELLO_WORLD), UNUSED_FILE_LIFETIME + Duration::from_secs(3600));
+    drop(Runner::new(dir.path()).unwrap());
+
+    assert!(matches!(run_on(&runner, HELLO_WORLD, "", Limits::new()), Ok(RunResult::Ok { .. })));
 }

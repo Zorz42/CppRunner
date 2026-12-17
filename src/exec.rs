@@ -19,7 +19,7 @@ pub fn poll_interval(elapsed: Duration) -> Duration {
 
 pub fn read_output<R: Read>(stdout: R, max_bytes: u64) -> std::io::Result<Option<Vec<u8>>> {
     let mut output = Vec::new();
-    stdout.take(max_bytes + 1).read_to_end(&mut output)?;
+    stdout.take(max_bytes.saturating_add(1)).read_to_end(&mut output)?;
     Ok((output.len() as u64 <= max_bytes).then_some(output))
 }
 
@@ -34,7 +34,8 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
         Err(err) if limits.memory_kb.is_some() && sys::is_out_of_memory(&err) => return Ok(RunResult::MemoryLimitExceeded),
         Err(err) => return Err(Error::run_failed(format!("could not start {}: {err}", executable.display()))),
     };
-    let deadline = Instant::now() + limits.wall_clock();
+    // None if the wall-clock limit is too far off to represent, which is as good as none.
+    let deadline = Instant::now().checked_add(limits.wall_clock());
     let (stdin, stdout) = (program.stdin.take(), program.stdout.take());
 
     // Both pipes are serviced concurrently: one filling up unread would deadlock.
@@ -60,11 +61,13 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
     let time_ms = usage.cpu_time_ms;
     let over_memory_limit = limits.memory_kb.is_some_and(|limit| usage.peak_memory_kb > limit);
 
+    // Over the time limit, how the program ended does not matter: killed by the hard CPU limit or
+    // not, it ran too long.
+    let timed_out = usage.failure == Some(RunResult::TimedOut) || time_ms > limits.effective_time_ms();
     Ok(match usage.failure {
-        Some(RunResult::TimedOut) => RunResult::TimedOut,
+        _ if timed_out => RunResult::TimedOut,
         _ if over_memory_limit => RunResult::MemoryLimitExceeded,
         Some(failure) => failure,
-        None if time_ms > limits.effective_time_ms() => RunResult::TimedOut,
         None => {
             let output = String::from_utf8(stdout).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
             #[cfg(windows)]

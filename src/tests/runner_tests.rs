@@ -7,6 +7,9 @@ use tempfile::TempDir;
 const SLEEP_300_MS: &str = "#include <chrono>\n#include <iostream>\n#include <thread>
     int main() { std::string s; std::cin >> s; std::this_thread::sleep_for(std::chrono::milliseconds(300)); std::cout << s; }";
 
+const SLEEP_MS: &str = "#include <chrono>\n#include <iostream>\n#include <thread>
+    int main() { long long ms; std::cin >> ms; std::this_thread::sleep_for(std::chrono::milliseconds(ms)); std::cout << ms; }";
+
 const fn assert_send_sync<T: Send + Sync>() {}
 const fn assert_send<T: Send>() {}
 
@@ -168,14 +171,13 @@ fn compiled_programs_are_picked_up_by_new_runners() {
 }
 
 #[test]
-fn missing_binary_is_an_error_not_a_crash() {
+fn a_missing_binary_is_compiled_again() {
     let (dir, runner) = runner();
     runner.set_result_cache(false);
     run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap();
     std::fs::remove_file(&binaries_in(dir.path())[0]).unwrap();
 
-    let result = run_on(&runner, HELLO_WORLD, "", limits(1000));
-    assert!(matches!(result, Err(Error::RunFailed { .. })), "got {result:?}");
+    assert_output(&run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(), "Hello, World!");
 }
 
 #[test]
@@ -419,4 +421,34 @@ fn damaged_cache_file_is_ignored() {
     let (dir, runner) = runner();
     std::fs::write(dir.path().join("results.cache"), "garbage\n0 1 2\n\u{0}\u{1}\nffff ffff 1 - 1 OK 1 1 -zz\n").unwrap();
     assert_output(&run_on(&runner, ECHO, "9", limits(1000)).unwrap(), "9");
+}
+
+#[test]
+fn raising_the_workers_starts_queued_runs() {
+    let dir = TempDir::new().unwrap();
+    precompile(dir.path(), SLEEP_MS);
+    let runner = Runner::new(dir.path()).unwrap();
+    runner.set_result_cache(false);
+    runner.set_workers(1);
+    let start = Instant::now();
+    let handles: Vec<_> = (0..4).map(|i| runner.spawn(SLEEP_MS, format!("{}", 600 + i), Limits::new()).unwrap()).collect();
+    runner.set_workers(4);
+    for handle in handles {
+        handle.wait().unwrap();
+    }
+    // One at a time they take 2.4 s; four at once from the second on, 1.2 s.
+    assert!(start.elapsed() < Duration::from_millis(2000), "took {:?}", start.elapsed());
+}
+
+#[test]
+fn a_half_written_cache_line_does_not_swallow_the_next_result() {
+    let dir = TempDir::new().unwrap();
+    let log = dir.path().join("log.txt");
+    let source = logging_echo(&log);
+    std::fs::write(dir.path().join("results.cache"), "{\"half").unwrap();
+    for _ in 0..2 {
+        let runner = Runner::new(dir.path()).unwrap();
+        assert_output(&run_on(&runner, &source, "a", Limits::new()).unwrap(), "a");
+    }
+    assert_eq!(runs_logged(&log), ["a"]);
 }

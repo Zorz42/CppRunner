@@ -5,13 +5,13 @@ use crate::exec::run_executable;
 use crate::result::{Output, improves_on, near_the_limit};
 use crate::{Check, Error, Limits, Result, RunResult};
 use log::{debug, warn};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// The default number of runs at once is the number of cores, but no more than this, so that
 /// contention between parallel runs does not change verdicts.
@@ -19,6 +19,9 @@ pub const MAX_DEFAULT_WORKERS: usize = 4;
 
 /// A compiled program or scratch folder not used for this long is removed when a runner is dropped.
 pub const UNUSED_FILE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// How often a runner marks a program it keeps using as used, so that other runners do not remove it.
+pub const MARK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -116,14 +119,14 @@ impl Shared {
 struct Program {
     hash: u64,
     source_code: Box<str>,
-    executable: OnceLock<Result<Arc<Path>>>,
+    executable: Mutex<Option<Result<Arc<Path>>>>,
 }
 
 struct Programs {
     compiler: Compiler,
     build_folder: PathBuf,
     known: Mutex<HashMap<u64, Arc<Program>>>,
-    marked: Mutex<HashSet<u64>>,
+    marked: Mutex<HashMap<u64, Instant>>,
 }
 
 impl Programs {
@@ -140,20 +143,24 @@ impl Programs {
         let program = Arc::new(Program {
             hash,
             source_code: source_code.into(),
-            executable: OnceLock::new(),
+            executable: Mutex::new(None),
         });
         known.insert(hash, program.clone());
         (program, true)
     }
 
-    /// Compiles the program unless it already is. A failed compile is forgotten, so that the next
-    /// spawn of the program tries again.
+    /// Compiles the program unless it already is, or again if its executable is gone, as another
+    /// runner removes it once it seems unused for a week. A failed compile is forgotten, so that
+    /// the next spawn of the program tries again.
     fn executable(&self, program: &Program) -> Result<Arc<Path>> {
-        let executable = program.executable.get_or_init(|| {
-            let compiled = self.compiler.compile_cached(&self.build_folder, &program.source_code)?;
-            self.mark_used(program.hash, &compiled.source);
-            Ok(compiled.executable.into())
-        });
+        let mut executable = lock(&program.executable);
+        if executable.as_ref().is_none_or(|executable| executable.as_ref().is_ok_and(|path| !path.exists())) {
+            *executable = Some(self.compiler.compile_cached(&self.build_folder, &program.source_code).map(|compiled| {
+                self.mark_used(program.hash, &compiled.source);
+                compiled.executable.into()
+            }));
+        }
+        let executable = executable.as_ref().unwrap_or_else(|| unreachable!("just compiled"));
         executable.as_ref().map(Arc::clone).map_err(|err| {
             let mut known = lock(&self.known);
             if known.get(&program.hash).is_some_and(|known| std::ptr::eq(Arc::as_ptr(known), program)) {
@@ -163,9 +170,13 @@ impl Programs {
         })
     }
 
-    /// Marks a program used, once per runner.
+    /// Marks a program used, at most once per [`MARK_INTERVAL`].
     fn mark_used(&self, hash: u64, source: &Path) {
-        if lock(&self.marked).insert(hash) {
+        let now = Instant::now();
+        let mut marked = lock(&self.marked);
+        if marked.get(&hash).is_none_or(|last| now.duration_since(*last) >= MARK_INTERVAL) {
+            marked.insert(hash, now);
+            drop(marked);
             mark_used(source);
         }
     }
@@ -258,14 +269,24 @@ impl Runner {
                 compiler,
                 build_folder,
                 known: Mutex::new(HashMap::new()),
-                marked: Mutex::new(HashSet::new()),
+                marked: Mutex::new(HashMap::new()),
             }),
         })
     }
 
-    /// Sets how many programs compile or run at once; at least one.
+    /// Sets how many programs compile or run at once; at least one. Raised, it starts queued work.
     pub fn set_workers(&self, workers: usize) {
-        self.shared.workers.store(workers.max(1), Ordering::Relaxed);
+        let workers = workers.max(1);
+        self.shared.workers.store(workers, Ordering::Relaxed);
+        let mut queue = lock(&self.shared.queue);
+        let wanted = workers.min(queue.threads + queue.compiles.len() + queue.runs.len());
+        while queue.threads < wanted {
+            if let Err(err) = self.start_thread(&mut queue) {
+                warn!("Could not start another worker thread: {err}");
+                break;
+            }
+        }
+        drop(queue);
         self.shared.work.notify_all();
     }
 
@@ -407,12 +428,8 @@ impl Runner {
         let mut queue = lock(&self.shared.queue);
         queue.tasks(compile).push_back(task);
         if queue.threads < self.shared.workers.load(Ordering::Relaxed) {
-            let shared = self.shared.clone();
-            match std::thread::Builder::new().name("cpprunner-worker".to_owned()).spawn(move || shared.work()) {
-                Ok(thread) => {
-                    queue.threads += 1;
-                    lock(&self.threads).push(thread);
-                }
+            match self.start_thread(&mut queue) {
+                Ok(()) => {}
                 Err(err) if queue.threads == 0 => {
                     queue.tasks(compile).pop_back();
                     return Err(Error::run_failed(format!("could not start a worker thread: {err}")));
@@ -422,6 +439,14 @@ impl Runner {
         }
         drop(queue);
         self.shared.work.notify_one();
+        Ok(())
+    }
+
+    fn start_thread(&self, queue: &mut Queue) -> std::io::Result<()> {
+        let shared = self.shared.clone();
+        let thread = std::thread::Builder::new().name("cpprunner-worker".to_owned()).spawn(move || shared.work())?;
+        queue.threads += 1;
+        lock(&self.threads).push(thread);
         Ok(())
     }
 
