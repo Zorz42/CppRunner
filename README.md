@@ -22,8 +22,8 @@ match runner.spawn(sum, "1 2", limits)?.wait()? {
   `c++`, `clang++` or MinGW, or the compiler in `GCC_PATH`. Compiled programs stay in the build
   folder, which can be shared between threads and processes, until a runner is dropped after they
   went unused for a week.
-- `spawn` queues a run and returns a handle to `wait` for or `cancel` at once; dropping the handle
-  cancels it. The first run of a program queues its compile ahead of every queued run, and a cached
+- `spawn` queues a run and returns at once with a handle to `wait` for; dropping the handle skips
+  the run if it has not started. The first run of a program queues its compile ahead of every queued run, and a cached
   result needs no compile. Compiles start first, runs start in order, and up to `set_workers` of
   them (by default the number of cores, at most 4) go at once.
 - A run ends as `Ok`, `TimedOut`, `MemoryLimitExceeded`, `ExitCode` (non-zero), `Signal` or

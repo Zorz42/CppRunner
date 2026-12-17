@@ -1,4 +1,4 @@
-use crate::cache::{CACHE_FILE, Cacheable, Key, ResultCache};
+use crate::cache::{CACHE_FILE, Key, ResultCache};
 use crate::check::{accepts, check_hash, checked, tokens_match};
 use crate::compiler::{Compiler, SCRATCH_PREFIX, canonicalize, is_program_source};
 use crate::exec::run_executable;
@@ -172,45 +172,32 @@ impl Programs {
 }
 
 /// A run queued by [`Runner::spawn`], [`Runner::spawn_checked`] or [`Runner::spawn_check`].
+/// Dropping it skips the run if it has not started yet; a run already going is not stopped.
 #[must_use = "a run is only useful if it is waited for"]
 pub struct RunHandle<T = RunResult> {
     receiver: mpsc::Receiver<Result<T>>,
     cancelled: Arc<AtomicBool>,
-    cached: bool,
 }
 
 impl<T> RunHandle<T> {
-    fn finished(result: T, cached: bool) -> Self {
+    fn finished(result: T) -> Self {
         let (sender, receiver) = mpsc::channel();
         let _ = sender.send(Ok(result));
         Self {
             receiver,
             cancelled: Arc::new(AtomicBool::new(false)),
-            cached,
         }
     }
 
-    /// Waits for the run to end. [`Error::Cancelled`] if it was cancelled before it started.
+    /// Waits for the run to end. [`Error::Cancelled`] if the runner was dropped before it started.
     pub fn wait(self) -> Result<T> {
         self.receiver.recv().unwrap_or(Err(Error::Cancelled))
-    }
-
-    /// Whether the result came from the result cache, without running the program.
-    #[must_use]
-    pub const fn is_cached(&self) -> bool {
-        self.cached
-    }
-
-    /// Skips the run if it has not started yet; a run already going is not stopped. Dropping the
-    /// handle does the same.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
 impl<T> Drop for RunHandle<T> {
     fn drop(&mut self) {
-        self.cancel();
+        self.cancelled.store(true, Ordering::Relaxed);
     }
 }
 
@@ -326,16 +313,14 @@ impl Runner {
     pub fn spawn_checked<I: Into<Arc<str>>, A: Into<Arc<str>>>(&self, source_code: &str, input: I, answer: A, check: &Check, limits: Limits) -> Result<RunHandle<RunResult<bool>>> {
         let (input, answer) = (input.into(), answer.into());
         let hash = self.programs.hash(source_code);
-        let checker_hash = Self::checker_source(check).map(|checker| self.programs.hash(checker));
+        let checker = check.source().map(|checker| (self.programs.hash(checker), checker));
+        let checker_hash = checker.map(|(checker_hash, _)| checker_hash);
         let key = Key::checked(hash, &input, check_hash(checker_hash.unwrap_or(0), &answer), limits);
         if let Some(cached) = self.cached(&key, &[Some(hash), checker_hash].into_iter().flatten().collect::<Vec<_>>()) {
             return Ok(cached);
         }
         let program = self.program(hash, source_code)?;
-        let checker = match (checker_hash, Self::checker_source(check)) {
-            (Some(hash), Some(source_code)) => Some(self.program(hash, source_code)?),
-            _ => None,
-        };
+        let checker = checker.map(|(checker_hash, checker)| self.program(checker_hash, checker)).transpose()?;
         let programs = self.programs.clone();
         self.queue_measured(key, limits, move || {
             let checker = checker.as_ref().map(|checker| programs.executable(checker)).transpose()?;
@@ -348,19 +333,12 @@ impl Runner {
     /// is really queued, compiled first if this runner has not yet.
     pub fn spawn_check<I: Into<Arc<str>>, A: Into<Arc<str>>, O: Into<Arc<str>>>(&self, check: &Check, input: I, answer: A, output: O) -> Result<RunHandle<bool>> {
         let (input, answer, output) = (input.into(), answer.into(), output.into());
-        let Some(source_code) = Self::checker_source(check) else {
-            return Ok(RunHandle::finished(tokens_match(&output, &answer), false));
+        let Some(source_code) = check.source() else {
+            return Ok(RunHandle::finished(tokens_match(&output, &answer)));
         };
         let checker = self.program(self.programs.hash(source_code), source_code)?;
         let programs = self.programs.clone();
         self.queue(move |_cache| accepts(Some(&programs.executable(&checker)?), &programs.build_folder, &input, &answer, &output))
-    }
-
-    const fn checker_source(check: &Check) -> Option<&str> {
-        match check {
-            Check::Tokens => None,
-            Check::Program(source_code) => Some(source_code.as_str()),
-        }
     }
 
     /// The program, with its compile queued if it is new to this runner.
@@ -384,7 +362,7 @@ impl Runner {
 
     /// The cached result of `key`, if caching is on. Using a cached result counts as using the
     /// programs it came from.
-    fn cached<T: Cacheable>(&self, key: &Key, programs: &[u64]) -> Option<RunHandle<RunResult<T>>> {
+    fn cached<T: Output>(&self, key: &Key, programs: &[u64]) -> Option<RunHandle<RunResult<T>>> {
         if !self.caching.load(Ordering::Relaxed) {
             return None;
         }
@@ -392,11 +370,11 @@ impl Runner {
         for &hash in programs {
             self.programs.mark_used(hash, &Compiler::source_path(&self.programs.build_folder, hash));
         }
-        Some(RunHandle::finished(cached, true))
+        Some(RunHandle::finished(cached))
     }
 
     /// Queues `run`, retrying it near the time limit, and caches what it gives.
-    fn queue_measured<T: Cacheable + Output + Send + 'static, F: FnMut() -> Result<RunResult<T>> + Send + 'static>(&self, key: Key, limits: Limits, run: F) -> Result<RunHandle<RunResult<T>>> {
+    fn queue_measured<T: Output + Send + 'static, F: FnMut() -> Result<RunResult<T>> + Send + 'static>(&self, key: Key, limits: Limits, run: F) -> Result<RunHandle<RunResult<T>>> {
         let caching = self.caching.load(Ordering::Relaxed);
         let retries = self.timing_retries.load(Ordering::Relaxed);
         self.queue(move |cache| {
@@ -422,7 +400,7 @@ impl Runner {
                 job: Box::new(job),
             },
         )?;
-        Ok(RunHandle { receiver, cancelled, cached: false })
+        Ok(RunHandle { receiver, cancelled })
     }
 
     fn push(&self, compile: bool, task: Task) -> Result<()> {
@@ -475,7 +453,9 @@ impl Runner {
         }
         if removed_a_program {
             let mut present = HashMap::new();
-            self.shared.cache.retain_programs(|hash| *present.entry(hash).or_insert_with(|| Compiler::source_path(build_folder, hash).exists()));
+            self.shared
+                .cache
+                .retain_programs(|hash| *present.entry(hash).or_insert_with(|| Compiler::source_path(build_folder, hash).exists()));
         }
     }
 }

@@ -166,7 +166,7 @@ fn runaway_output_is_stopped() {
 #[test]
 fn output_limit_is_exact() {
     let source = "#include <iostream>\n#include <string>\nint main() { int n; std::cin >> n; std::cout << std::string(n, 'x'); }";
-    let limits = Limits::new().with_output_bytes(100);
+    let limits = Limits { output_bytes: 100, ..Limits::new() };
     assert_eq!(output(&run_with(source, "100", limits)).map(str::len), Some(100));
     assert_eq!(run_with(source, "101", limits), RunResult::OutputLimitExceeded);
 }
@@ -174,9 +174,19 @@ fn output_limit_is_exact() {
 #[test]
 fn output_limit_extremes() {
     let source = "#include <iostream>\n#include <string>\nint main() { int n; std::cin >> n; std::cout << std::string(n, 'x'); }";
-    assert_eq!(output(&run_with(source, "0", Limits::new().with_output_bytes(0))), Some(""));
-    assert_eq!(run_with(source, "1", Limits::new().with_output_bytes(0)), RunResult::OutputLimitExceeded);
-    assert_eq!(output(&run_with(source, "5", Limits::new().with_output_bytes(1 << 40))), Some("xxxxx"));
+    assert_eq!(output(&run_with(source, "0", Limits { output_bytes: 0, ..Limits::new() })), Some(""));
+    assert_eq!(run_with(source, "1", Limits { output_bytes: 0, ..Limits::new() }), RunResult::OutputLimitExceeded);
+    assert_eq!(
+        output(&run_with(
+            source,
+            "5",
+            Limits {
+                output_bytes: 1 << 40,
+                ..Limits::new()
+            }
+        )),
+        Some("xxxxx")
+    );
 }
 
 #[test]

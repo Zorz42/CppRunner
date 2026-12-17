@@ -1,3 +1,4 @@
+use crate::cache::{Entry, MAX_CACHED_OUTPUT_BYTES};
 use serde::{Deserialize, Serialize};
 
 /// How a run ended. `T` is what a successful run gives: its output, or for a
@@ -25,20 +26,47 @@ pub enum RunResult<T = String> {
     OutputLimitExceeded,
 }
 
-/// What a successful run gives: a plain run's output always passes, a checked run's only if accepted.
-pub trait Output {
+/// What a successful run gives: a plain run's output, or whether a checked run's was accepted.
+pub trait Output: Sized {
+    /// A plain run's output always passes, a checked run's only if accepted.
     fn passed(&self) -> bool;
+    /// The result as the result cache keeps it, or `None` for one too large to be worth keeping.
+    fn entry(result: &RunResult<Self>) -> Option<Entry>;
+    fn from_entry(entry: Entry) -> Option<RunResult<Self>>;
 }
 
 impl Output for String {
     fn passed(&self) -> bool {
         true
     }
+
+    fn entry(result: &RunResult) -> Option<Entry> {
+        let too_large = matches!(result, RunResult::Ok { output, .. } if output.len() > MAX_CACHED_OUTPUT_BYTES);
+        (!too_large).then(|| Entry::Run(result.clone()))
+    }
+
+    fn from_entry(entry: Entry) -> Option<RunResult> {
+        match entry {
+            Entry::Run(result) => Some(result),
+            Entry::Checked(_) => None,
+        }
+    }
 }
 
 impl Output for bool {
     fn passed(&self) -> bool {
         *self
+    }
+
+    fn entry(result: &RunResult<Self>) -> Option<Entry> {
+        Some(Entry::Checked(*result))
+    }
+
+    fn from_entry(entry: Entry) -> Option<RunResult<Self>> {
+        match entry {
+            Entry::Checked(result) => Some(result),
+            Entry::Run(_) => None,
+        }
     }
 }
 

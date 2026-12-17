@@ -38,15 +38,13 @@ fn defaults() {
 
 #[test]
 fn builders_set_fields() {
-    let limits = Limits::new().with_time_ms(5).with_memory_mb(2).with_output_bytes(7);
+    let limits = Limits::new().with_time_ms(5).with_memory_mb(2);
     assert_eq!(
         limits,
         Limits {
             time_ms: 5,
             memory_kb: Some(2048),
-            output_bytes: 7
+            output_bytes: DEFAULT_OUTPUT_BYTES
         }
     );
-    assert_eq!(limits.with_memory_kb(None).memory_kb, None);
-    assert_eq!(limits.with_memory_kb(Some(3)).memory_kb, Some(3));
 }

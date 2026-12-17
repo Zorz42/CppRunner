@@ -19,6 +19,16 @@ pub enum Check {
     Program(String),
 }
 
+impl Check {
+    /// The checker program's source, if there is one.
+    pub(crate) const fn source(&self) -> Option<&str> {
+        match self {
+            Self::Tokens => None,
+            Self::Program(source_code) => Some(source_code.as_str()),
+        }
+    }
+}
+
 pub fn tokens_match(output: &str, answer: &str) -> bool {
     output.split_whitespace().eq(answer.split_whitespace())
 }

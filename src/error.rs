@@ -47,7 +47,7 @@ pub enum Error {
         details: String,
     },
 
-    /// The run was cancelled, or its runner dropped, before it started.
+    /// The runner was dropped before the run started.
     #[error("The run was cancelled before it started")]
     Cancelled,
 }
@@ -57,21 +57,19 @@ impl Error {
         |source| Self::Io { source, path: path.to_path_buf() }
     }
 
-    /// A copy, for an error that ends several runs. An I/O error keeps its kind and message.
+    /// A copy of a compile's error, for every run of the program. An I/O error keeps its kind and
+    /// message; errors a compile does not give become [`Error::RunFailed`].
     pub(crate) fn duplicate(&self) -> Self {
         match self {
             Self::Io { source, path } => Self::Io {
                 source: std::io::Error::new(source.kind(), source.to_string()),
                 path: path.clone(),
             },
-            Self::CompilerNotFound => Self::CompilerNotFound,
             Self::CompilerError { stderr, stdout } => Self::CompilerError {
                 stderr: stderr.clone(),
                 stdout: stdout.clone(),
             },
-            Self::RunFailed { details } => Self::RunFailed { details: details.clone() },
-            Self::CheckerFailed { details } => Self::CheckerFailed { details: details.clone() },
-            Self::Cancelled => Self::Cancelled,
+            other => Self::run_failed(other.to_string()),
         }
     }
 

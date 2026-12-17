@@ -1,4 +1,5 @@
-use crate::cache::{Cacheable, Entry, Key, MAX_CACHED_OUTPUT_BYTES, ResultCache};
+use crate::cache::{Entry, Key, MAX_CACHED_OUTPUT_BYTES, ResultCache};
+use crate::result::Output;
 use crate::{Limits, RunResult};
 use tempfile::TempDir;
 
@@ -36,7 +37,13 @@ fn what_is_cacheable() {
 fn every_kind_of_result_survives_the_file() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
-    let limits = [Limits::new(), Limits::new().with_time_ms(7).with_memory_mb(64).with_output_bytes(9)];
+    let limits = [
+        Limits::new(),
+        Limits {
+            output_bytes: 9,
+            ..Limits::new().with_time_ms(7).with_memory_mb(64)
+        },
+    ];
     let writer = ResultCache::new(path.clone());
     for (i, result) in every_kind().iter().enumerate() {
         for (j, &limits) in limits.iter().enumerate() {

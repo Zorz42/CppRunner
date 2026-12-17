@@ -1,4 +1,4 @@
-use crate::tests::common::{ECHO, logging_echo, precompile, runner, runs_logged};
+use crate::tests::common::{ECHO, binaries_in, logging_echo, precompile, runner, runs_logged};
 use crate::{Check, Error, Limits, RunResult, Runner};
 
 /// Accepts any output that is a number at least the input, whatever the answer.
@@ -52,7 +52,7 @@ fn failed_runs_keep_their_result() {
     let hang = runner.spawn_checked("int main() { while (true) {} }", "", "", &Check::Tokens, limits).unwrap();
     assert_eq!(hang.wait().unwrap(), RunResult::TimedOut);
     assert_eq!(checked(&runner, "int main() { return 3; }", "", "", &Check::Tokens).unwrap(), RunResult::ExitCode(3));
-    let limits = Limits::new().with_output_bytes(10);
+    let limits = Limits { output_bytes: 10, ..Limits::new() };
     let flood = runner.spawn_checked(PRINT_LINES, "1000", "", &Check::Tokens, limits).unwrap();
     assert_eq!(flood.wait().unwrap(), RunResult::OutputLimitExceeded);
 }
@@ -69,11 +69,11 @@ fn checks_of_long_outputs_are_cached() {
     let (dir, runner) = runner();
     let answer = (0..1000).map(|i| i.to_string()).collect::<Vec<_>>().join("\n");
     let first = runner.spawn_checked(PRINT_LINES, "1000", answer.as_str(), &Check::Tokens, Limits::default()).unwrap();
-    assert!(!first.is_cached());
     assert!(accepted(&first.wait().unwrap()));
 
+    // Without its executable the program cannot run again, so only the cache can answer.
+    std::fs::remove_file(&binaries_in(dir.path())[0]).unwrap();
     let again = runner.spawn_checked(PRINT_LINES, "1000", answer.as_str(), &Check::Tokens, Limits::default()).unwrap();
-    assert!(again.is_cached());
     assert!(accepted(&again.wait().unwrap()));
     let cache = std::fs::read_to_string(dir.path().join("results.cache")).unwrap();
     assert!(cache.len() < 300, "{cache}");
@@ -125,7 +125,6 @@ fn checked_results_outlive_the_runner() {
     drop(runner);
     let runner = Runner::new(dir.path()).unwrap();
     let again = runner.spawn_checked(&program, "a", "b", &Check::Tokens, Limits::default()).unwrap();
-    assert!(again.is_cached());
     assert!(rejected(&again.wait().unwrap()));
     assert_eq!(runs_logged(&log), ["a"]);
 }
@@ -198,14 +197,17 @@ fn outputs_can_be_checked_alone() {
 }
 
 #[test]
-fn checked_runs_can_be_cancelled() {
+fn dropped_checked_runs_do_not_start() {
     let (dir, runner) = runner();
     runner.set_workers(1);
-    precompile(dir.path(), ECHO);
+    let log = dir.path().join("log");
+    let program = logging_echo(&log);
+    precompile(dir.path(), &program);
     let limits = Limits::new().with_time_ms(300);
     let busy = runner.spawn_checked("int main() { while (true) {} }", "", "", &Check::Tokens, limits).unwrap();
-    let queued = runner.spawn_checked(ECHO, "1", "1", &Check::Tokens, Limits::default()).unwrap();
-    queued.cancel();
+    drop(runner.spawn_checked(&program, "dropped", "dropped", &Check::Tokens, Limits::default()).unwrap());
+    let kept = runner.spawn_checked(&program, "kept", "kept", &Check::Tokens, Limits::default()).unwrap();
     assert_eq!(busy.wait().unwrap(), RunResult::TimedOut);
-    assert!(matches!(queued.wait(), Err(Error::Cancelled)));
+    assert!(accepted(&kept.wait().unwrap()));
+    assert_eq!(runs_logged(&log), ["kept"]);
 }

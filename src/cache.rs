@@ -1,5 +1,5 @@
 use crate::hash::stable_hash;
-use crate::result::improves_on;
+use crate::result::{Output, improves_on};
 use crate::{Limits, RunResult};
 use log::warn;
 use serde::{Deserialize, Serialize};
@@ -54,40 +54,6 @@ impl Entry {
     }
 }
 
-/// What a run gives, as the result cache keeps it.
-pub trait Cacheable: Sized {
-    /// `None` for a result too large to be worth keeping.
-    fn entry(result: &RunResult<Self>) -> Option<Entry>;
-    fn from_entry(entry: Entry) -> Option<RunResult<Self>>;
-}
-
-impl Cacheable for String {
-    fn entry(result: &RunResult) -> Option<Entry> {
-        let too_large = matches!(result, RunResult::Ok { output, .. } if output.len() > MAX_CACHED_OUTPUT_BYTES);
-        (!too_large).then(|| Entry::Run(result.clone()))
-    }
-
-    fn from_entry(entry: Entry) -> Option<RunResult> {
-        match entry {
-            Entry::Run(result) => Some(result),
-            Entry::Checked(_) => None,
-        }
-    }
-}
-
-impl Cacheable for bool {
-    fn entry(result: &RunResult<Self>) -> Option<Entry> {
-        Some(Entry::Checked(*result))
-    }
-
-    fn from_entry(entry: Entry) -> Option<RunResult<Self>> {
-        match entry {
-            Entry::Checked(result) => Some(result),
-            Entry::Run(_) => None,
-        }
-    }
-}
-
 /// Results of earlier runs, appended to a file in the build folder that several processes may share.
 /// Of two results for the same run, the better is kept.
 pub struct ResultCache {
@@ -119,12 +85,12 @@ impl ResultCache {
         })
     }
 
-    pub fn get<T: Cacheable>(&self, key: &Key) -> Option<RunResult<T>> {
+    pub fn get<T: Output>(&self, key: &Key) -> Option<RunResult<T>> {
         T::from_entry(self.entries().lock().ok()?.get(key)?.clone())
     }
 
     /// Writes while holding the lock, so that lines from this process never interleave.
-    pub fn insert<T: Cacheable>(&self, key: Key, result: &RunResult<T>) {
+    pub fn insert<T: Output>(&self, key: Key, result: &RunResult<T>) {
         let Some(entry) = T::entry(result) else { return };
         let Ok(mut line) = serde_json::to_string(&(key, &entry)) else { return };
         line.push('\n');
@@ -149,7 +115,11 @@ impl ResultCache {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => return warn!("Could not read the result cache {}: {err}", self.path.display()),
         };
-        let kept: String = text.lines().filter(|line| parse_line(line).is_some_and(|(key, _)| keep(key.program))).flat_map(|line| [line, "\n"]).collect();
+        let kept: String = text
+            .lines()
+            .filter(|line| parse_line(line).is_some_and(|(key, _)| keep(key.program)))
+            .flat_map(|line| [line, "\n"])
+            .collect();
         if kept.len() == text.len() {
             return;
         }

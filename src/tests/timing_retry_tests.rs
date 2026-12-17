@@ -58,9 +58,7 @@ fn cached_results_are_not_measured_again() {
     runner.set_timing_retries(2);
     let program = logging_busy_loop(&log);
     runs(&runner, &program, "300", 500);
-    let again = runner.spawn(&program, "300", Limits::new().with_time_ms(500)).unwrap();
-    assert!(again.is_cached());
-    again.wait().unwrap();
+    runner.spawn(&program, "300", Limits::new().with_time_ms(500)).unwrap().wait().unwrap();
     assert_eq!(runs_logged(&log).len(), 3);
 }
 

@@ -51,23 +51,10 @@ impl Limits {
         self
     }
 
-    /// Sets [`Limits::memory_kb`].
-    #[must_use]
-    pub const fn with_memory_kb(mut self, memory_kb: Option<u64>) -> Self {
-        self.memory_kb = memory_kb;
-        self
-    }
-
     /// Sets [`Limits::memory_kb`] in megabytes.
     #[must_use]
-    pub const fn with_memory_mb(self, memory_mb: u64) -> Self {
-        self.with_memory_kb(Some(memory_mb * 1024))
-    }
-
-    /// Sets [`Limits::output_bytes`].
-    #[must_use]
-    pub const fn with_output_bytes(mut self, output_bytes: u64) -> Self {
-        self.output_bytes = output_bytes;
+    pub const fn with_memory_mb(mut self, memory_mb: u64) -> Self {
+        self.memory_kb = Some(memory_mb * 1024);
         self
     }
 

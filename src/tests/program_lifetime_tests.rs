@@ -1,6 +1,6 @@
 use crate::compiler::{Compiler, canonicalize, is_program_source};
 use crate::runner::UNUSED_FILE_LIFETIME;
-use crate::tests::common::{ECHO, HELLO_WORLD, precompile, run_on};
+use crate::tests::common::{ECHO, HELLO_WORLD, logging_echo, precompile, run_on, runs_logged};
 use crate::{Limits, Runner};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -72,15 +72,18 @@ fn running_a_program_counts_as_using_it() {
 #[test]
 fn a_cached_result_counts_as_using_the_program() {
     let dir = TempDir::new().unwrap();
+    let log = dir.path().join("log");
+    let program = logging_echo(&log);
     let runner = Runner::new(dir.path()).unwrap();
-    run_on(&runner, ECHO, "1", Limits::default()).unwrap();
-    let source = source_of(dir.path(), ECHO);
+    run_on(&runner, &program, "1", Limits::default()).unwrap();
+    let source = source_of(dir.path(), &program);
     drop(runner);
     age(&source, UNUSED_FILE_LIFETIME * 2);
 
     let runner = Runner::new(dir.path()).unwrap();
-    assert!(runner.spawn(ECHO, "1", Limits::default()).unwrap().is_cached());
+    run_on(&runner, &program, "1", Limits::default()).unwrap();
     drop(runner);
+    assert_eq!(runs_logged(&log), ["1"]);
     assert!(exists(&source));
 }
 
@@ -168,9 +171,6 @@ fn results_of_removed_programs_are_dropped_from_the_cache() {
     let cache = cache_text(dir.path());
     assert!(!mentions(&cache, HELLO_WORLD), "{cache}");
     assert!(mentions(&cache, ECHO), "{cache}");
-    let runner = Runner::new(dir.path()).unwrap();
-    assert!(runner.spawn(ECHO, "1", Limits::default()).unwrap().is_cached());
-    assert!(!runner.spawn(HELLO_WORLD, "", Limits::default()).unwrap().is_cached());
 }
 
 #[test]

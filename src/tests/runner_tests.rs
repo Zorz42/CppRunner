@@ -69,9 +69,7 @@ fn a_cached_result_needs_no_compiling() {
     std::fs::remove_file(&binaries_in(dir.path())[0]).unwrap();
 
     let runner = Runner::new(dir.path()).unwrap();
-    let handle = runner.spawn(ECHO, "5", limits(1000)).unwrap();
-    assert!(handle.is_cached());
-    assert_output(&handle.wait().unwrap(), "5");
+    assert_output(&run_on(&runner, ECHO, "5", limits(1000)).unwrap(), "5");
     drop(runner);
     assert_eq!(binaries_in(dir.path()).len(), 0);
 }
@@ -260,32 +258,6 @@ fn mixed_verdicts() {
 }
 
 #[test]
-fn cancelled_runs_do_not_start() {
-    let (dir, runner) = runner();
-    runner.set_workers(1);
-    let log = dir.path().join("log");
-    let program = logging_echo(&log);
-    precompile(dir.path(), &program);
-
-    let blocker = runner.spawn(SLEEP_300_MS, "blocker", limits(1000)).unwrap();
-    let handles: Vec<_> = (0..6).map(|i| runner.spawn(&program, i.to_string(), limits(1000)).unwrap()).collect();
-    for handle in handles.iter().skip(1).step_by(2) {
-        handle.cancel();
-    }
-
-    assert_output(&blocker.wait().unwrap(), "blocker");
-    for (i, handle) in handles.into_iter().enumerate() {
-        let result = handle.wait();
-        if i % 2 == 1 {
-            assert!(matches!(result, Err(Error::Cancelled)), "run {i} got {result:?}");
-        } else {
-            assert_output(&result.unwrap(), &i.to_string());
-        }
-    }
-    assert_eq!(runs_logged(&log), ["0", "2", "4"]);
-}
-
-#[test]
 fn dropped_handles_cancel_their_runs() {
     let (dir, runner) = runner();
     runner.set_workers(1);
@@ -300,15 +272,6 @@ fn dropped_handles_cancel_their_runs() {
     blocker.wait().unwrap();
     assert_output(&kept.wait().unwrap(), "kept");
     assert_eq!(runs_logged(&log), ["kept"]);
-}
-
-#[test]
-fn cancelling_a_finished_run_changes_nothing() {
-    let (_dir, runner) = runner();
-    let handle = runner.spawn(ECHO, "3", limits(1000)).unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    handle.cancel();
-    assert_output(&handle.wait().unwrap(), "3");
 }
 
 #[test]
@@ -405,7 +368,7 @@ fn cache_is_keyed_by_input_and_limits() {
     run_on(&runner, &program, "b", limits(1000)).unwrap();
     run_on(&runner, &program, "a", limits(2000)).unwrap();
     run_on(&runner, &program, "a", limits(1000).with_memory_mb(512)).unwrap();
-    run_on(&runner, &program, "a", limits(1000).with_output_bytes(10)).unwrap();
+    run_on(&runner, &program, "a", Limits { output_bytes: 10, ..limits(1000) }).unwrap();
     run_on(&runner, &program, "a", limits(1000)).unwrap();
 
     assert_eq!(runs_logged(&log), ["a", "b", "a", "a", "a"]);
