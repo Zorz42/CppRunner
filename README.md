@@ -20,9 +20,8 @@ match runner.spawn(sum, "1 2", limits)?.wait()? {
 
 - Programs are identified by their source and compiled once with `-std=c++17 -O2`, using `g++`,
   `c++`, `clang++` or MinGW, or the compiler in `GCC_PATH`. Compiled programs stay in the build
-  folder until a runner is dropped after they went unused for a week.
-- One runner at a time uses a build folder: `Runner::new` waits while a runner in another process
-  uses it, and fails if one in this process does. A runner can be shared between threads.
+  folder, which can be shared between threads and processes, until a runner is dropped after they
+  went unused for a week.
 - `spawn` queues a run and returns a handle to `wait` for or `cancel` at once; dropping the handle
   cancels it. The first run of a program queues its compile ahead of every queued run, and a cached
   result needs no compile. Compiles start first, runs start in order, and up to `set_workers` of

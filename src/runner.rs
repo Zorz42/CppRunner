@@ -1,8 +1,7 @@
 use crate::cache::{CACHE_FILE, Cacheable, Key, ResultCache};
 use crate::check::{accepts, check_hash, checked, tokens_match};
-use crate::compiler::{Compiler, canonicalize, is_program_source};
+use crate::compiler::{Compiler, SCRATCH_PREFIX, canonicalize, is_program_source};
 use crate::exec::run_executable;
-use crate::folder::FolderLock;
 use crate::result::{Output, improves_on, near_the_limit};
 use crate::{Check, Error, Limits, Result, RunResult};
 use log::{debug, warn};
@@ -18,7 +17,7 @@ use std::time::{Duration, SystemTime};
 /// contention between parallel runs does not change verdicts.
 pub const MAX_DEFAULT_WORKERS: usize = 4;
 
-/// A compiled program not used for this long is removed when a runner is dropped.
+/// A compiled program or scratch folder not used for this long is removed when a runner is dropped.
 pub const UNUSED_FILE_LIFETIME: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -221,7 +220,7 @@ impl<T> Drop for RunHandle<T> {
 /// every queued run, so that programs compile in parallel on the workers and `spawn` returns at once.
 /// A compile error is returned by the [`wait`](RunHandle::wait) of each run of the program; use
 /// [`compile`](Self::compile) to get it sooner. Compiled programs and small results stay in the build
-/// folder for later runners. One runner at a time uses a build folder, until it is dropped.
+/// folder for later runners, which may be in other processes.
 /// Dropping a runner, once its runs have ended, removes the programs no runner used for a week.
 /// Every method takes `&self`, so a runner can be shared between threads.
 ///
@@ -249,19 +248,14 @@ pub struct Runner {
     timing_retries: AtomicUsize,
     shared: Arc<Shared>,
     threads: Mutex<Vec<JoinHandle<()>>>,
-    /// Last, so that the folder is released once everything else is done with it.
-    _folder: FolderLock,
 }
 
 impl Runner {
-    /// Uses `build_folder`, created if missing, and the compiler `GCC_PATH` names. While a runner in
-    /// another process uses the folder, this waits for it to be dropped; a runner in this process
-    /// using it is an [`Error::Io`], as waiting for it could hang.
+    /// Uses `build_folder`, created if missing, and the compiler `GCC_PATH` names.
     pub fn new(build_folder: &Path) -> Result<Self> {
         let compiler = Compiler::detect()?;
         std::fs::create_dir_all(build_folder).map_err(Error::io(build_folder))?;
         let build_folder = canonicalize(build_folder)?;
-        let folder = FolderLock::acquire(&build_folder)?;
         let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(MAX_DEFAULT_WORKERS);
         Ok(Self {
             caching: AtomicBool::new(true),
@@ -270,7 +264,7 @@ impl Runner {
                 queue: Mutex::new(Queue::default()),
                 work: Condvar::new(),
                 workers: AtomicUsize::new(workers),
-                cache: ResultCache::load(build_folder.join(CACHE_FILE)),
+                cache: ResultCache::new(build_folder.join(CACHE_FILE)),
             }),
             threads: Mutex::new(Vec::new()),
             programs: Arc::new(Programs {
@@ -279,7 +273,6 @@ impl Runner {
                 known: Mutex::new(HashMap::new()),
                 marked: Mutex::new(HashSet::new()),
             }),
-            _folder: folder,
         })
     }
 
@@ -454,25 +447,36 @@ impl Runner {
         Ok(())
     }
 
-    /// Removes the programs unused for a week, with their cached results.
+    /// A program's executable goes before its source, so that one still running elsewhere keeps its
+    /// source and is tried again next time. A scratch folder that old belongs to no live compile.
+    /// Once a program goes, the result cache drops every program whose source is gone.
     fn remove_unused_files(&self) {
         let build_folder = &self.programs.build_folder;
-        if let Ok(entries) = std::fs::read_dir(build_folder) {
-            for source in entries.filter_map(|entry| Some(entry.ok()?.path())).filter(|path| is_program_source(path)) {
-                if unused_for(&source).is_none_or(|unused| unused < UNUSED_FILE_LIFETIME) {
-                    continue;
+        let Ok(entries) = std::fs::read_dir(build_folder) else { return };
+        let mut removed_a_program = false;
+        for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
+            if unused_for(&path).is_none_or(|unused| unused < UNUSED_FILE_LIFETIME) {
+                continue;
+            }
+            let removed = if is_program_source(&path) {
+                remove_file(&Compiler::executable_path(&path)).and_then(|()| std::fs::remove_file(&path))
+            } else if path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH_PREFIX)) {
+                std::fs::remove_dir_all(&path)
+            } else {
+                continue;
+            };
+            match removed {
+                Ok(()) => {
+                    debug!("Removed {}, unused for over a week", path.display());
+                    removed_a_program |= is_program_source(&path);
                 }
-                let removed = remove_file(&Compiler::executable_path(&source)).and_then(|()| remove_file(&source));
-                match removed {
-                    Ok(()) => debug!("Removed {}, unused for over a week", source.display()),
-                    Err(err) => warn!("Could not remove {} from the build folder: {err}", source.display()),
-                }
+                Err(err) => warn!("Could not remove {} from the build folder: {err}", path.display()),
             }
         }
-        let mut present = HashMap::new();
-        self.shared
-            .cache
-            .compact(|hash| *present.entry(hash).or_insert_with(|| Compiler::source_path(build_folder, hash).exists()));
+        if removed_a_program {
+            let mut present = HashMap::new();
+            self.shared.cache.retain_programs(|hash| *present.entry(hash).or_insert_with(|| Compiler::source_path(build_folder, hash).exists()));
+        }
     }
 }
 

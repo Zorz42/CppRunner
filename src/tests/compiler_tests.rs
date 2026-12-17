@@ -1,4 +1,4 @@
-use crate::compiler::{Compiler, canonicalize, find_compiler};
+use crate::compiler::{Compiler, canonicalize, find_compiler, install};
 use crate::tests::common::{HELLO_WORLD, files_in};
 use crate::{Error, Runner};
 use std::ffi::OsStr;
@@ -122,6 +122,19 @@ fn compile_cached_failure_keeps_only_the_source() {
 }
 
 #[test]
+fn install_keeps_an_existing_destination() {
+    let dir = TempDir::new().unwrap();
+    let (scratch, destination) = (dir.path().join("scratch"), dir.path().join("destination"));
+    std::fs::write(&scratch, "new").unwrap();
+    install(&scratch, &destination).unwrap();
+    assert_eq!(std::fs::read_to_string(&destination).unwrap(), "new");
+    assert!(!scratch.exists());
+
+    install(&scratch, &destination).unwrap();
+    assert!(install(&scratch, &dir.path().join("missing")).is_err());
+}
+
+#[test]
 fn runner_reuses_what_another_compiled() {
     let dir = TempDir::new().unwrap();
     let compiled = Compiler::detect().unwrap().compile_cached(&canonicalize(dir.path()).unwrap(), HELLO_WORLD).unwrap();
@@ -130,5 +143,5 @@ fn runner_reuses_what_another_compiled() {
     Runner::new(dir.path()).unwrap().spawn(HELLO_WORLD, "", crate::Limits::default()).unwrap().wait().unwrap();
 
     assert_eq!(std::fs::metadata(&compiled.executable).unwrap().modified().unwrap(), modified);
-    assert_eq!(crate::tests::common::binaries_in(&canonicalize(dir.path()).unwrap()), [compiled.executable]);
+    assert_eq!(files_in(dir.path()).into_iter().filter(|file| !file.ends_with("results.cache")).count(), 2);
 }

@@ -66,11 +66,10 @@ pub fn files_in(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The compiled programs: files named as a program's source but for the extension.
 pub fn binaries_in(folder: &Path) -> Vec<PathBuf> {
     files_in(folder)
         .into_iter()
-        .filter(|path| path.extension().is_none_or(|extension| extension != "cpp") && crate::compiler::is_program_source(&path.with_extension("cpp")))
+        .filter(|path| path.is_file() && path.file_name().is_some_and(|name| name != "results.cache") && path.extension().is_none_or(|extension| extension != "cpp"))
         .collect()
 }
 

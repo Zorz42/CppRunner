@@ -37,14 +37,14 @@ fn every_kind_of_result_survives_the_file() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
     let limits = [Limits::new(), Limits::new().with_time_ms(7).with_memory_mb(64).with_output_bytes(9)];
-    let writer = ResultCache::load(path.clone());
+    let writer = ResultCache::new(path.clone());
     for (i, result) in every_kind().iter().enumerate() {
         for (j, &limits) in limits.iter().enumerate() {
             writer.insert(Key::new(i as u64, &j.to_string(), limits), result);
         }
     }
 
-    let reader = ResultCache::load(path);
+    let reader = ResultCache::new(path);
     for (i, result) in every_kind().iter().enumerate() {
         for (j, &limits) in limits.iter().enumerate() {
             assert_eq!(reader.get(&Key::new(i as u64, &j.to_string(), limits)), Some(result.clone()));
@@ -56,7 +56,7 @@ fn every_kind_of_result_survives_the_file() {
 fn uncacheable_results_are_not_stored() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
-    let cache = ResultCache::load(path.clone());
+    let cache = ResultCache::new(path.clone());
     let key = Key::new(1, "input", Limits::new());
     cache.insert(key, &ok(&"x".repeat(MAX_CACHED_OUTPUT_BYTES + 1)));
     assert_eq!(cache.get::<String>(&key), None);
@@ -76,7 +76,7 @@ fn keys_differ_by_program_input_and_limits() {
 fn damaged_lines_are_ignored() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
-    let good = ResultCache::load(path.clone());
+    let good = ResultCache::new(path.clone());
     let key = Key::new(5, "in", Limits::new());
     good.insert(key, &RunResult::<String>::TimedOut);
 
@@ -88,7 +88,7 @@ fn damaged_lines_are_ignored() {
     text.push_str(&better[..better.len() / 2]);
     std::fs::write(&path, text).unwrap();
 
-    let reader = ResultCache::load(path);
+    let reader = ResultCache::new(path);
     assert_eq!(reader.get(&key), Some(RunResult::<String>::TimedOut));
     assert_eq!(reader.get::<String>(&checked), None);
     assert_eq!(reader.get::<bool>(&checked), None);
@@ -97,7 +97,7 @@ fn damaged_lines_are_ignored() {
 #[test]
 fn missing_file_is_an_empty_cache() {
     let dir = TempDir::new().unwrap();
-    assert_eq!(ResultCache::load(dir.path().join("missing")).get::<String>(&Key::new(1, "", Limits::new())), None);
+    assert_eq!(ResultCache::new(dir.path().join("missing")).get::<String>(&Key::new(1, "", Limits::new())), None);
 }
 
 #[test]
@@ -105,7 +105,7 @@ fn the_better_result_is_kept() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
     let key = Key::new(1, "in", Limits::new());
-    let cache = ResultCache::load(path.clone());
+    let cache = ResultCache::new(path.clone());
     let fast = RunResult::Ok {
         time_ms: 5,
         memory_kb: 1,
@@ -115,7 +115,7 @@ fn the_better_result_is_kept() {
         cache.insert(key, &result);
     }
     assert_eq!(cache.get(&key), Some(fast.clone()));
-    assert_eq!(ResultCache::load(path.clone()).get(&key), Some(fast));
+    assert_eq!(ResultCache::new(path.clone()).get(&key), Some(fast));
     assert_eq!(std::fs::read_to_string(path).unwrap().lines().count(), 3);
 }
 
@@ -123,7 +123,7 @@ fn the_better_result_is_kept() {
 fn a_failure_does_not_replace_another() {
     let dir = TempDir::new().unwrap();
     let key = Key::new(1, "in", Limits::new());
-    let cache = ResultCache::load(dir.path().join("results.cache"));
+    let cache = ResultCache::new(dir.path().join("results.cache"));
     cache.insert(key, &RunResult::<String>::TimedOut);
     cache.insert(key, &RunResult::<String>::MemoryLimitExceeded);
     assert_eq!(cache.get(&key), Some(RunResult::<String>::TimedOut));
@@ -153,11 +153,11 @@ fn every_checked_result() -> Vec<RunResult<bool>> {
 fn every_checked_result_survives_the_file() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
-    let writer = ResultCache::load(path.clone());
+    let writer = ResultCache::new(path.clone());
     for (i, &result) in every_checked_result().iter().enumerate() {
         writer.insert(Key::checked(i as u64, "in", 42, Limits::new()), &result);
     }
-    let reader = ResultCache::load(path);
+    let reader = ResultCache::new(path);
     for (i, &result) in every_checked_result().iter().enumerate() {
         assert_eq!(reader.get(&Key::checked(i as u64, "in", 42, Limits::new())), Some(result));
         assert_eq!(reader.get::<bool>(&Key::new(i as u64, "in", Limits::new())), None);
@@ -176,7 +176,7 @@ fn checked_keys_differ_by_check() {
 fn a_rejected_run_does_not_replace_an_accepted_one() {
     let dir = TempDir::new().unwrap();
     let key = Key::checked(1, "in", 2, Limits::new());
-    let cache = ResultCache::load(dir.path().join("results.cache"));
+    let cache = ResultCache::new(dir.path().join("results.cache"));
     let run = |time_ms, output| RunResult::Ok { time_ms, memory_kb: 1, output };
     cache.insert(key, &run(5, false));
     cache.insert(key, &run(9, true));
@@ -185,44 +185,42 @@ fn a_rejected_run_does_not_replace_an_accepted_one() {
 }
 
 #[test]
-fn compact_drops_other_programs_and_stale_lines() {
+fn retain_programs_drops_the_results_of_other_programs() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
-    let writer = ResultCache::load(path.clone());
+    let cache = ResultCache::new(path.clone());
     let (kept, dropped) = (Key::new(1, "input", Limits::new()), Key::new(2, "input", Limits::new()));
-    writer.insert(kept, &RunResult::<String>::TimedOut);
-    writer.insert(kept, &ok("1"));
-    writer.insert(dropped, &ok("2"));
+    cache.insert(kept, &ok("1"));
+    cache.insert(dropped, &ok("2"));
     let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
     std::io::Write::write_all(&mut file, b"garbage\n").unwrap();
     drop(file);
 
-    let cache = ResultCache::load(path.clone());
-    cache.compact(|program| program == 1);
+    cache.retain_programs(|program| program == 1);
     assert_eq!(cache.get(&kept), Some(ok("1")));
     assert_eq!(cache.get::<String>(&dropped), None);
     let text = std::fs::read_to_string(&path).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
-    let reader = ResultCache::load(path);
+    let reader = ResultCache::new(path);
     assert_eq!(reader.get(&kept), Some(ok("1")));
     assert_eq!(reader.get::<String>(&dropped), None);
 }
 
 #[test]
-fn compact_leaves_a_file_with_nothing_stale_alone() {
+fn retain_programs_leaves_a_file_with_nothing_to_drop_alone() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
-    let cache = ResultCache::load(path.clone());
+    let cache = ResultCache::new(path.clone());
     cache.insert(Key::new(1, "input", Limits::new()), &ok("1"));
     let before = std::fs::read_to_string(&path).unwrap();
-    cache.compact(|_| true);
+    cache.retain_programs(|_| true);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     assert_eq!(crate::tests::common::files_in(dir.path()), [path]);
 }
 
 #[test]
-fn compact_creates_no_file() {
+fn retain_programs_creates_no_file() {
     let dir = TempDir::new().unwrap();
-    ResultCache::load(dir.path().join("results.cache")).compact(|_| false);
+    ResultCache::new(dir.path().join("results.cache")).retain_programs(|_| false);
     assert_eq!(crate::tests::common::files_in(dir.path()), Vec::<std::path::PathBuf>::new());
 }

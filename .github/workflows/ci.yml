@@ -50,18 +50,18 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
 
   msrv:
-    name: MSRV (1.89)
+    name: MSRV (1.88)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - run: rustup toolchain install 1.89 --profile minimal
+      - run: rustup toolchain install 1.88 --profile minimal
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2.9.3
 
       - name: Check on the minimum supported Rust version
-        run: cargo +1.89 check --all-targets --locked
+        run: cargo +1.88 check --all-targets --locked
 
   format:
     name: Formatting
