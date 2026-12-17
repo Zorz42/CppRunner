@@ -124,6 +124,7 @@ struct Program {
 
 struct Programs {
     compiler: Compiler,
+    compile_limits: Mutex<Limits>,
     build_folder: PathBuf,
     known: Mutex<HashMap<u64, Arc<Program>>>,
     marked: Mutex<HashMap<u64, Instant>>,
@@ -155,7 +156,7 @@ impl Programs {
     fn executable(&self, program: &Program) -> Result<Arc<Path>> {
         let mut executable = lock(&program.executable);
         if executable.as_ref().is_none_or(|executable| executable.as_ref().is_ok_and(|path| !path.exists())) {
-            *executable = Some(self.compiler.compile_cached(&self.build_folder, &program.source_code).map(|compiled| {
+            *executable = Some(self.compiler.compile_cached(&self.build_folder, &program.source_code, *lock(&self.compile_limits)).map(|compiled| {
                 self.mark_used(program.hash, &compiled.source);
                 compiled.executable.into()
             }));
@@ -249,6 +250,14 @@ pub struct Runner {
 }
 
 impl Runner {
+    /// The default [`set_compile_limits`](Self::set_compile_limits): ten seconds, 2 GiB of memory
+    /// and 1 MiB of diagnostics.
+    pub const DEFAULT_COMPILE_LIMITS: Limits = Limits {
+        time_ms: 10_000,
+        memory_kb: Some(2 << 20),
+        output_bytes: 1 << 20,
+    };
+
     /// Uses `build_folder`, created if missing, and the compiler `GCC_PATH` names.
     pub fn new(build_folder: &Path) -> Result<Self> {
         let compiler = Compiler::detect()?;
@@ -267,6 +276,7 @@ impl Runner {
             threads: Mutex::new(Vec::new()),
             programs: Arc::new(Programs {
                 compiler,
+                compile_limits: Mutex::new(Self::DEFAULT_COMPILE_LIMITS),
                 build_folder,
                 known: Mutex::new(HashMap::new()),
                 marked: Mutex::new(HashMap::new()),
@@ -288,6 +298,14 @@ impl Runner {
         }
         drop(queue);
         self.shared.work.notify_all();
+    }
+
+    /// Limits each compile as [`Limits`] limit a run, so that a program the compiler chokes on
+    /// cannot stall the runner. A compile over a limit gives an [`Error::CompilerError`] naming it;
+    /// diagnostics past `output_bytes` are cut. [`DEFAULT_COMPILE_LIMITS`](Self::DEFAULT_COMPILE_LIMITS)
+    /// by default.
+    pub fn set_compile_limits(&self, limits: Limits) {
+        *lock(&self.programs.compile_limits) = limits;
     }
 
     /// Whether results are looked up in and added to the result cache, which holds every checked run,

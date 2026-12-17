@@ -1,10 +1,12 @@
 use crate::hash::stable_hash;
-use crate::{Error, Result};
+use crate::{Error, Limits, Result, RunResult, sys};
 use log::{debug, trace};
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::Instant;
 
 /// Names the C++ compiler to use, as a path or a program on `PATH`. If unset, the first of `g++`,
 /// `c++` and `clang++` found is used.
@@ -85,19 +87,35 @@ pub struct CompiledProgram {
     pub executable: PathBuf,
 }
 
+/// At most `max_bytes` of a compiler's output; a compiler writing more is stopped by the closed pipe.
+fn read_diagnostics<R: Read>(pipe: Option<R>, max_bytes: u64) -> String {
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        let _ = pipe.take(max_bytes).read_to_end(&mut bytes);
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 pub struct Compiler {
     path: PathBuf,
+    /// What `--version` printed, so that a compiler upgraded in place compiles programs anew.
+    version: Vec<u8>,
     links_statically: OnceLock<bool>,
 }
 
 impl Compiler {
     pub fn detect() -> Result<Self> {
-        let path = find_compiler(std::env::var_os(COMPILER_ENV_VAR).as_deref())?;
+        Ok(Self::new(find_compiler(std::env::var_os(COMPILER_ENV_VAR).as_deref())?))
+    }
+
+    pub fn new(path: PathBuf) -> Self {
+        let version = Command::new(&path).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().map(|output| output.stdout);
         debug!("Using the C++ compiler {}", path.display());
-        Ok(Self {
+        Self {
             path,
+            version: version.unwrap_or_default(),
             links_statically: OnceLock::new(),
-        })
+        }
     }
 
     /// Where the source of the program with this [`program_hash`](Self::program_hash) is kept.
@@ -109,7 +127,9 @@ impl Compiler {
         source.with_extension(std::env::consts::EXE_EXTENSION)
     }
 
-    pub fn compile(&self, source: &Path, executable: &Path) -> Result<()> {
+    /// Compiles under `limits`, as a program runs under them, except that output past
+    /// `limits.output_bytes` is cut. A compile over a limit is a [`Error::CompilerError`] naming it.
+    pub fn compile(&self, source: &Path, executable: &Path, limits: Limits) -> Result<()> {
         let mut command = Command::new(&self.path);
         command.args(["-std=c++17", "-O2"]);
 
@@ -125,26 +145,50 @@ impl Compiler {
         }
 
         command.arg(source).arg("-o").arg(executable);
-
-        debug!("Running command: {command:?}");
-        let process = command.output().map_err(Error::io(&self.path))?;
-
-        if !process.status.success() {
-            return Err(Error::CompilerError {
-                stderr: String::from_utf8_lossy(&process.stderr).into_owned(),
-                stdout: String::from_utf8_lossy(&process.stdout).into_owned(),
-            });
+        // A compiler stopped at a limit leaves its temporary files behind, so they go next to the
+        // executable, in the folder made for the compile, instead of the system's temporary folder.
+        if let Some(folder) = executable.parent().filter(|folder| !folder.as_os_str().is_empty()) {
+            command.env("TMPDIR", folder).env("TMP", folder).env("TEMP", folder);
         }
-        Ok(())
+
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        sys::limit(&mut command, limits);
+        debug!("Running command: {command:?}");
+        let mut process = command.spawn().map_err(Error::io(&self.path))?;
+        let deadline = Instant::now().checked_add(limits.wall_clock());
+        let (stdout, stderr) = (process.stdout.take(), process.stderr.take());
+        let (usage, stdout, stderr) = std::thread::scope(|scope| {
+            let stdout = scope.spawn(move || read_diagnostics(stdout, limits.output_bytes));
+            let stderr = scope.spawn(move || read_diagnostics(stderr, limits.output_bytes));
+            let usage = sys::wait(&mut process, limits, deadline).inspect_err(|_| drop(process.kill()));
+            (usage, stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default())
+        });
+        let usage = usage.map_err(Error::io(&self.path))?;
+
+        let over_limit = if usage.failure == Some(RunResult::TimedOut) || usage.cpu_time_ms > limits.effective_time_ms() {
+            Some(format!("Compiling was stopped: it took longer than the limit of {} ms.", limits.time_ms))
+        } else if let Some(limit_kb) = limits.memory_kb.filter(|&limit_kb| usage.peak_memory_kb > limit_kb) {
+            Some(format!("Compiling used {} kB of memory, over the limit of {limit_kb} kB.", usage.peak_memory_kb))
+        } else {
+            None
+        };
+        match over_limit {
+            Some(reason) => Err(Error::CompilerError {
+                stderr: format!("{reason}\n{stderr}"),
+                stdout,
+            }),
+            None if usage.failure.is_some() => Err(Error::CompilerError { stderr, stdout }),
+            None => Ok(()),
+        }
     }
 
     pub fn program_hash(&self, source_code: &str) -> u64 {
-        stable_hash(&[source_code.as_bytes(), self.path.as_os_str().as_encoded_bytes(), env!("CARGO_PKG_VERSION").as_bytes()])
+        stable_hash(&[source_code.as_bytes(), self.path.as_os_str().as_encoded_bytes(), &self.version, env!("CARGO_PKG_VERSION").as_bytes()])
     }
 
     /// Compiles in a private scratch folder and renames the results into place, so that threads and
     /// processes sharing the build folder never see half-written files.
-    pub fn compile_cached(&self, build_folder: &Path, source_code: &str) -> Result<CompiledProgram> {
+    pub fn compile_cached(&self, build_folder: &Path, source_code: &str, limits: Limits) -> Result<CompiledProgram> {
         let hash = self.program_hash(source_code);
         let source = Self::source_path(build_folder, hash);
         let executable = Self::executable_path(&source);
@@ -154,7 +198,7 @@ impl Compiler {
             let scratch_source = scratch.path().join(format!("p{hash}.cpp"));
             std::fs::write(&scratch_source, source_code).map_err(Error::io(&scratch_source))?;
             let scratch_executable = Self::executable_path(&scratch_source);
-            let compiled = self.compile(&scratch_source, &scratch_executable).and_then(|()| install(&scratch_executable, &executable));
+            let compiled = self.compile(&scratch_source, &scratch_executable, limits).and_then(|()| install(&scratch_executable, &executable));
             install(&scratch_source, &source)?;
             compiled?;
         }

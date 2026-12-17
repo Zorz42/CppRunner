@@ -1,5 +1,6 @@
 use crate::cache::MAX_CACHED_OUTPUT_BYTES;
 use crate::tests::common::{ECHO, HELLO_WORLD, assert_output, binaries_in, files_in, limits, logging_echo, precompile, run_on, runner, runs_logged};
+use crate::tests::compiler_tests::macro_bomb;
 use crate::{Error, Limits, RunHandle, RunResult, Runner};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -451,4 +452,15 @@ fn a_half_written_cache_line_does_not_swallow_the_next_result() {
         assert_output(&run_on(&runner, &source, "a", Limits::new()).unwrap(), "a");
     }
     assert_eq!(runs_logged(&log), ["a"]);
+}
+
+#[test]
+fn compile_limits_apply_to_every_compile() {
+    let (_dir, runner) = runner();
+    runner.set_compile_limits(Limits::new().with_time_ms(500));
+    let bomb = macro_bomb(7);
+    let compiled = runner.compile(&bomb);
+    assert!(matches!(&compiled, Err(Error::CompilerError { stderr, .. }) if stderr.contains("limit of 500 ms")), "{compiled:?}");
+    let ran = run_on(&runner, &bomb, "", Limits::new());
+    assert!(matches!(&ran, Err(Error::CompilerError { stderr, .. }) if stderr.contains("limit of 500 ms")), "{ran:?}");
 }

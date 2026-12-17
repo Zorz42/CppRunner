@@ -89,5 +89,8 @@ pub fn runs_logged(log: &Path) -> Vec<String> {
 /// Compiles `source_code` into `build_folder` before a runner first uses it, so that compiling does
 /// not count towards a test's timing.
 pub fn precompile(build_folder: &Path, source_code: &str) {
-    Compiler::detect().unwrap().compile_cached(&canonicalize(build_folder).unwrap(), source_code).unwrap();
+    Compiler::detect()
+        .unwrap()
+        .compile_cached(&canonicalize(build_folder).unwrap(), source_code, Runner::DEFAULT_COMPILE_LIMITS)
+        .unwrap();
 }

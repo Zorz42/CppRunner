@@ -18,10 +18,13 @@ match runner.spawn(sum, "1 2", limits)?.wait()? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-- Programs are identified by their source and compiled once with `-std=c++17 -O2`, using `g++`,
-  `c++`, `clang++` or MinGW, or the compiler in `GCC_PATH`. Compiled programs stay in the build
-  folder, which can be shared between threads and processes, until a runner is dropped after they
-  went unused for a week.
+- Programs are identified by their source and the compiler's path and version, and compiled once
+  with `-std=c++17 -O2`, using `g++`, `c++`, `clang++` or MinGW, or the compiler in `GCC_PATH`.
+  Compiled programs stay in the build folder, which can be shared between threads and processes,
+  until a runner is dropped after they went unused for a week.
+- Compiles are limited as runs are, by `set_compile_limits`: by default to 10 s of CPU time and
+  2 GiB of memory, so that a program the compiler chokes on, such as a huge initialized array,
+  fails with a compile error naming the limit.
 - `spawn` queues a run and returns at once with a handle to `wait` for; dropping the handle skips
   the run if it has not started. The first run of a program queues its compile ahead of every queued run, and a cached
   result needs no compile. Compiles start first, runs start in order, and up to `set_workers` of
