@@ -1,6 +1,6 @@
 [package]
 name = "cpprunner"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Compile and run C++ programs from Rust: cached builds, CPU time, memory and output limits, and parallel runs."
 rust-version = "1.88"
