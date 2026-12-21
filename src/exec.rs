@@ -27,13 +27,24 @@ pub fn read_output<R: Read>(stdout: R, max_bytes: u64) -> std::io::Result<Option
 /// Runs an already compiled executable under `limits` with `input` on stdin; its stderr is discarded.
 pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Limits) -> Result<RunResult> {
     let mut command = Command::new(executable);
-    command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     sys::limit(&mut command, limits);
     trace!("Running command: {command:?}");
     let mut program = match sys::spawn(&mut command) {
         Ok(program) => program,
-        Err(err) if limits.memory_kb.is_some() && sys::is_out_of_memory(&err) => return Ok(RunResult::MemoryLimitExceeded),
-        Err(err) => return Err(Error::run_failed(format!("could not start {}: {err}", executable.display()))),
+        Err(err) if limits.memory_kb.is_some() && sys::is_out_of_memory(&err) => {
+            return Ok(RunResult::MemoryLimitExceeded);
+        }
+        Err(err) => {
+            return Err(Error::run_failed(format!(
+                "could not start {}: {err}",
+                executable.display()
+            )));
+        }
     };
     // None if the wall-clock limit is too far off to represent, which is as good as none.
     let deadline = Instant::now().checked_add(limits.wall_clock());
@@ -46,19 +57,31 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
         if let Some(mut stdin) = stdin {
             scope.spawn(move || drop(stdin.write_all(input.as_bytes())));
         }
-        let stdout_reader = scope.spawn(move || stdout.map_or_else(|| Ok(Some(Vec::new())), |stdout| read_output(stdout, limits.output_bytes)));
+        let stdout_reader = scope.spawn(move || {
+            stdout.map_or_else(
+                || Ok(Some(Vec::new())),
+                |stdout| read_output(stdout, limits.output_bytes),
+            )
+        });
         let usage = sys::wait(&mut program, limits, deadline).inspect_err(|_| drop(program.kill()));
         ended.store(true, Ordering::Release);
-        let stdout = stdout_reader.join().unwrap_or_else(|_panic| Err(std::io::Error::other("the thread reading stdout panicked")));
+        let stdout = stdout_reader
+            .join()
+            .unwrap_or_else(|_panic| Err(std::io::Error::other("the thread reading stdout panicked")));
         (stdout, usage)
     });
 
-    let usage = usage.map_err(|err| Error::run_failed(format!("could not wait for {}: {err}", executable.display())))?;
-    let stdout = stdout.map_err(|err| Error::run_failed(format!("could not read the output of {}: {err}", executable.display())))?;
+    let usage =
+        usage.map_err(|err| Error::run_failed(format!("could not wait for {}: {err}", executable.display())))?;
+    let stdout = stdout
+        .map_err(|err| Error::run_failed(format!("could not read the output of {}: {err}", executable.display())))?;
     trace!("Program ended: {usage:?}");
 
     let Some(stdout) = stdout else {
-        debug!("Program wrote more than {} bytes to stdout and was stopped", limits.output_bytes);
+        debug!(
+            "Program wrote more than {} bytes to stdout and was stopped",
+            limits.output_bytes
+        );
         return Ok(RunResult::OutputLimitExceeded);
     };
 
@@ -73,7 +96,8 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
         _ if over_memory_limit => RunResult::MemoryLimitExceeded,
         Some(failure) => failure,
         None => {
-            let output = String::from_utf8(stdout).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
+            let output =
+                String::from_utf8(stdout).unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned());
             #[cfg(windows)]
             let output = output.replace("\r\n", "\n");
             RunResult::Ok {

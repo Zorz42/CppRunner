@@ -19,7 +19,12 @@ fn read_output_stops_past_the_limit() {
 
 #[test]
 fn missing_executable_is_an_error() {
-    let result = crate::exec::run_executable(std::path::Path::new("/no/such/executable"), &[], "", crate::Limits::default());
+    let result = crate::exec::run_executable(
+        std::path::Path::new("/no/such/executable"),
+        &[],
+        "",
+        crate::Limits::default(),
+    );
     assert!(matches!(result, Err(crate::Error::RunFailed { .. })), "{result:?}");
 }
 

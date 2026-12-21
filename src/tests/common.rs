@@ -23,7 +23,9 @@ pub fn run_within<F: FnOnce() -> T + Send + 'static, T: Send + 'static>(timeout:
     std::thread::spawn(move || {
         let _ = sender.send(body());
     });
-    receiver.recv_timeout(timeout).unwrap_or_else(|_| unreachable!("{what} did not finish within {timeout:?}"))
+    receiver
+        .recv_timeout(timeout)
+        .unwrap_or_else(|_| unreachable!("{what} did not finish within {timeout:?}"))
 }
 
 pub fn runner() -> (TempDir, Runner) {
@@ -57,11 +59,17 @@ pub fn output(result: &RunResult) -> Option<&str> {
 }
 
 pub fn assert_output(result: &RunResult, expected: &str) {
-    assert!(matches!(result, RunResult::Ok { output, .. } if output.trim() == expected), "expected {expected:?}, got {result:?}");
+    assert!(
+        matches!(result, RunResult::Ok { output, .. } if output.trim() == expected),
+        "expected {expected:?}, got {result:?}"
+    );
 }
 
 pub fn files_in(folder: &Path) -> Vec<PathBuf> {
-    let mut files: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect();
+    let mut files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
     files.sort();
     files
 }
@@ -69,7 +77,11 @@ pub fn files_in(folder: &Path) -> Vec<PathBuf> {
 pub fn binaries_in(folder: &Path) -> Vec<PathBuf> {
     files_in(folder)
         .into_iter()
-        .filter(|path| path.is_file() && path.file_name().is_some_and(|name| name != "results.cache") && path.extension().is_none_or(|extension| extension != "cpp"))
+        .filter(|path| {
+            path.is_file()
+                && path.file_name().is_some_and(|name| name != "results.cache")
+                && path.extension().is_none_or(|extension| extension != "cpp")
+        })
         .collect()
 }
 
@@ -83,7 +95,11 @@ pub fn logging_echo(log: &Path) -> String {
 }
 
 pub fn runs_logged(log: &Path) -> Vec<String> {
-    std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_owned).collect()
+    std::fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
 }
 
 /// A script to use as the compiler. `$output` is where the executable is to go. It only runs for real
@@ -92,7 +108,9 @@ pub fn runs_logged(log: &Path) -> Vec<String> {
 pub fn fake_compiler(folder: &Path, script: &str) -> Compiler {
     use std::os::unix::fs::PermissionsExt;
     let path = folder.join("fake-g++");
-    let script = format!("#!/bin/sh\ncase \"$*\" in --version | -print-file-name=*) exit ;; esac\nfor output; do :; done\n{script}\n");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in --version | -print-file-name=*) exit ;; esac\nfor output; do :; done\n{script}\n"
+    );
     std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     Compiler::new(path)
@@ -103,6 +121,10 @@ pub fn fake_compiler(folder: &Path, script: &str) -> Compiler {
 pub fn precompile(build_folder: &Path, source_code: &str) {
     Compiler::detect()
         .unwrap()
-        .compile_cached(&canonicalize(build_folder).unwrap(), source_code, Runner::DEFAULT_COMPILE_LIMITS)
+        .compile_cached(
+            &canonicalize(build_folder).unwrap(),
+            source_code,
+            Runner::DEFAULT_COMPILE_LIMITS,
+        )
         .unwrap();
 }

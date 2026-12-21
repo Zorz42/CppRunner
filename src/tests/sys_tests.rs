@@ -8,7 +8,9 @@ fn reading_ends_with_the_program_while_the_pipe_is_open() {
     let (reader, mut writer) = std::io::pipe().unwrap();
     writer.write_all(b"written before the end").unwrap();
     let mut output = String::new();
-    until_ended(reader, &AtomicBool::new(true)).read_to_string(&mut output).unwrap();
+    until_ended(reader, &AtomicBool::new(true))
+        .read_to_string(&mut output)
+        .unwrap();
     assert_eq!(output, "written before the end");
     drop(writer);
 }
@@ -16,7 +18,9 @@ fn reading_ends_with_the_program_while_the_pipe_is_open() {
 #[test]
 fn writing_ends_with_the_program_while_the_pipe_is_full() {
     let (reader, writer) = std::io::pipe().unwrap();
-    until_ended(writer, &AtomicBool::new(true)).write_all(&vec![0; 1 << 20]).unwrap_err();
+    until_ended(writer, &AtomicBool::new(true))
+        .write_all(&vec![0; 1 << 20])
+        .unwrap_err();
     drop(reader);
 }
 
@@ -30,14 +34,19 @@ fn a_running_program_is_waited_for() {
         }
     });
     let mut output = String::new();
-    until_ended(reader, &AtomicBool::new(false)).read_to_string(&mut output).unwrap();
+    until_ended(reader, &AtomicBool::new(false))
+        .read_to_string(&mut output)
+        .unwrap();
     assert_eq!(output, "ab");
     writing.join().unwrap();
 }
 
 #[test]
 fn the_peak_is_read_from_the_status() {
-    assert_eq!(high_water_kb("Name:\tp1\nVmPeak:\t   99999 kB\nVmHWM:\t    1234 kB\nVmRSS:\t     999 kB\n"), Some(1234));
+    assert_eq!(
+        high_water_kb("Name:\tp1\nVmPeak:\t   99999 kB\nVmHWM:\t    1234 kB\nVmRSS:\t     999 kB\n"),
+        Some(1234)
+    );
     assert_eq!(high_water_kb("Name:\tp1\nState:\tZ (zombie)\n"), None);
     assert_eq!(high_water_kb(""), None);
 }
@@ -45,7 +54,10 @@ fn the_peak_is_read_from_the_status() {
 #[test]
 fn processes_are_sampled_on_linux_only() {
     assert_eq!(own_peak_kb().is_some_and(|peak| peak > 0), cfg!(target_os = "linux"));
-    assert_eq!(sample_kb(std::process::id()).is_some_and(|peak| peak > 0), cfg!(target_os = "linux"));
+    assert_eq!(
+        sample_kb(std::process::id()).is_some_and(|peak| peak > 0),
+        cfg!(target_os = "linux")
+    );
 }
 
 #[test]

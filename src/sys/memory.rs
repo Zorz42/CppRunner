@@ -14,7 +14,14 @@ const UNSAMPLED_KB: u64 = 4 << 10;
 /// The peak in the text of a `/proc/<pid>/status`, which starts anew at `exec`. A process that has
 /// ended has none.
 pub fn high_water_kb(status: &str) -> Option<u64> {
-    status.lines().find_map(|line| line.strip_prefix("VmHWM:"))?.trim().strip_suffix("kB")?.trim_end().parse().ok()
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim_end()
+        .parse()
+        .ok()
 }
 
 /// This process's peak, or `None` where `wait4` can be trusted or there is no `/proc`.
@@ -35,7 +42,11 @@ pub fn sample_kb(pid: u32) -> Option<u64> {
     let mut pending = vec![pid.to_string()];
     while let Some(pid) = pending.pop() {
         let process = Path::new("/proc").join(&pid);
-        peak = peak.max(read_to_string(process.join("status")).ok().and_then(|status| high_water_kb(&status)));
+        peak = peak.max(
+            read_to_string(process.join("status"))
+                .ok()
+                .and_then(|status| high_water_kb(&status)),
+        );
         if let Ok(children) = read_to_string(process.join("task").join(&pid).join("children")) {
             pending.extend(children.split_whitespace().map(str::to_owned));
         }

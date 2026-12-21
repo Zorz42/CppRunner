@@ -9,7 +9,10 @@ use tempfile::TempDir;
 const OTHER: &str = "int main() { return 0; }";
 
 fn source_of(build_folder: &Path, source_code: &str) -> PathBuf {
-    Compiler::source_path(&canonicalize(build_folder).unwrap(), Compiler::detect().unwrap().program_hash(source_code))
+    Compiler::source_path(
+        &canonicalize(build_folder).unwrap(),
+        Compiler::detect().unwrap().program_hash(source_code),
+    )
 }
 
 fn exists(source: &Path) -> bool {
@@ -27,7 +30,10 @@ fn compiled_and_aged(dir: &TempDir, programs: &[&str], old: &[&str]) -> Vec<Path
     }
     let sources = programs.iter().map(|program| source_of(dir.path(), program)).collect();
     for program in old {
-        age(&source_of(dir.path(), program), UNUSED_FILE_LIFETIME + Duration::from_secs(3600));
+        age(
+            &source_of(dir.path(), program),
+            UNUSED_FILE_LIFETIME + Duration::from_secs(3600),
+        );
     }
     sources
 }
@@ -35,7 +41,9 @@ fn compiled_and_aged(dir: &TempDir, programs: &[&str], old: &[&str]) -> Vec<Path
 #[test]
 fn programs_unused_for_a_week_are_removed_when_the_runner_is_dropped() {
     let dir = TempDir::new().unwrap();
-    let [old, recent] = compiled_and_aged(&dir, &[HELLO_WORLD, OTHER], &[HELLO_WORLD]).try_into().unwrap();
+    let [old, recent] = compiled_and_aged(&dir, &[HELLO_WORLD, OTHER], &[HELLO_WORLD])
+        .try_into()
+        .unwrap();
 
     let runner = Runner::new(dir.path()).unwrap();
     run_on(&runner, ECHO, "1", Limits::default()).unwrap();
@@ -90,7 +98,9 @@ fn a_cached_result_counts_as_using_the_program() {
 #[test]
 fn a_program_without_its_executable_is_removed() {
     let dir = TempDir::new().unwrap();
-    let [source] = compiled_and_aged(&dir, &[HELLO_WORLD], &[HELLO_WORLD]).try_into().unwrap();
+    let [source] = compiled_and_aged(&dir, &[HELLO_WORLD], &[HELLO_WORLD])
+        .try_into()
+        .unwrap();
     std::fs::remove_file(Compiler::executable_path(&source)).unwrap();
     drop(Runner::new(dir.path()).unwrap());
     assert!(!source.exists());
@@ -99,7 +109,8 @@ fn a_program_without_its_executable_is_removed() {
 #[test]
 fn other_files_are_left_alone() {
     let dir = TempDir::new().unwrap();
-    let others = ["notes.cpp", "p1.cpp", "p1", "p1.exe", "cpprunner-1.cpp", "cpprunner-1"].map(|name| dir.path().join(name));
+    let others =
+        ["notes.cpp", "p1.cpp", "p1", "p1.exe", "cpprunner-1.cpp", "cpprunner-1"].map(|name| dir.path().join(name));
     for other in &others {
         std::fs::write(other, "").unwrap();
         age(other, UNUSED_FILE_LIFETIME * 2);
@@ -142,9 +153,15 @@ fn age_folder(folder: &Path, by: Duration) {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
         const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        options.access_mode(FILE_WRITE_ATTRIBUTES).custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        options
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
     }
-    options.open(folder).unwrap().set_modified(SystemTime::now() - by).unwrap();
+    options
+        .open(folder)
+        .unwrap()
+        .set_modified(SystemTime::now() - by)
+        .unwrap();
 }
 
 #[test]
@@ -171,7 +188,10 @@ fn cache_text(build_folder: &Path) -> String {
 }
 
 fn mentions(cache: &str, source_code: &str) -> bool {
-    cache.contains(&format!("\"program\":{},", Compiler::detect().unwrap().program_hash(source_code)))
+    cache.contains(&format!(
+        "\"program\":{},",
+        Compiler::detect().unwrap().program_hash(source_code)
+    ))
 }
 
 #[test]
@@ -208,13 +228,22 @@ fn a_long_lived_runner_survives_other_runners_cleaning_up() {
     let dir = TempDir::new().unwrap();
     let runner = Runner::new(dir.path()).unwrap();
     runner.set_result_cache(false);
-    assert!(matches!(run_on(&runner, HELLO_WORLD, "", Limits::new()), Ok(RunResult::Ok { .. })));
+    assert!(matches!(
+        run_on(&runner, HELLO_WORLD, "", Limits::new()),
+        Ok(RunResult::Ok { .. })
+    ));
 
     // A week later, without this runner having marked the program used since, another runner is dropped.
-    age(&source_of(dir.path(), HELLO_WORLD), UNUSED_FILE_LIFETIME + Duration::from_secs(3600));
+    age(
+        &source_of(dir.path(), HELLO_WORLD),
+        UNUSED_FILE_LIFETIME + Duration::from_secs(3600),
+    );
     drop(Runner::new(dir.path()).unwrap());
 
-    assert!(matches!(run_on(&runner, HELLO_WORLD, "", Limits::new()), Ok(RunResult::Ok { .. })));
+    assert!(matches!(
+        run_on(&runner, HELLO_WORLD, "", Limits::new()),
+        Ok(RunResult::Ok { .. })
+    ));
 }
 
 /// Whether running a program again marks it used, by a runner that compiled it long ago.

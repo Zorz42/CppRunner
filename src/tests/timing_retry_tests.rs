@@ -13,7 +13,11 @@ fn logging_busy_loop(log: &Path) -> String {
 }
 
 fn runs(runner: &Runner, program: &str, input: &str, time_ms: u64) -> RunResult {
-    runner.spawn(program, input, Limits::new().with_time_ms(time_ms)).unwrap().wait().unwrap()
+    runner
+        .spawn(program, input, Limits::new().with_time_ms(time_ms))
+        .unwrap()
+        .wait()
+        .unwrap()
 }
 
 #[test]
@@ -21,7 +25,10 @@ fn runs_near_the_limit_are_measured_again() {
     let (dir, runner) = runner();
     let log = dir.path().join("log");
     runner.set_timing_retries(2);
-    assert!(matches!(runs(&runner, &logging_busy_loop(&log), "300", 500), RunResult::Ok { .. }));
+    assert!(matches!(
+        runs(&runner, &logging_busy_loop(&log), "300", 500),
+        RunResult::Ok { .. }
+    ));
     assert_eq!(runs_logged(&log).len(), 3);
 }
 
@@ -30,7 +37,10 @@ fn runs_far_below_the_limit_are_measured_once() {
     let (dir, runner) = runner();
     let log = dir.path().join("log");
     runner.set_timing_retries(2);
-    assert!(matches!(runs(&runner, &logging_busy_loop(&log), "0", 5000), RunResult::Ok { .. }));
+    assert!(matches!(
+        runs(&runner, &logging_busy_loop(&log), "0", 5000),
+        RunResult::Ok { .. }
+    ));
     assert_eq!(runs_logged(&log).len(), 1);
 }
 
@@ -39,7 +49,10 @@ fn time_outs_are_measured_again() {
     let (dir, runner) = runner();
     let log = dir.path().join("log");
     runner.set_timing_retries(1);
-    assert_eq!(runs(&runner, &logging_busy_loop(&log), "5000", 100), RunResult::TimedOut);
+    assert_eq!(
+        runs(&runner, &logging_busy_loop(&log), "5000", 100),
+        RunResult::TimedOut
+    );
     assert_eq!(runs_logged(&log).len(), 2);
 }
 
@@ -58,7 +71,11 @@ fn cached_results_are_not_measured_again() {
     runner.set_timing_retries(2);
     let program = logging_busy_loop(&log);
     runs(&runner, &program, "300", 500);
-    runner.spawn(&program, "300", Limits::new().with_time_ms(500)).unwrap().wait().unwrap();
+    runner
+        .spawn(&program, "300", Limits::new().with_time_ms(500))
+        .unwrap()
+        .wait()
+        .unwrap();
     assert_eq!(runs_logged(&log).len(), 3);
 }
 
@@ -80,7 +97,11 @@ fn checked_runs_are_measured_again() {
     let log = dir.path().join("log");
     runner.set_timing_retries(2);
     let limits = Limits::new().with_time_ms(500);
-    let result = runner.spawn_checked(&logging_busy_loop(&log), "300", "done", &Check::Tokens, limits).unwrap().wait().unwrap();
+    let result = runner
+        .spawn_checked(&logging_busy_loop(&log), "300", "done", &Check::Tokens, limits)
+        .unwrap()
+        .wait()
+        .unwrap();
     assert!(matches!(result, RunResult::Ok { output: true, .. }), "{result:?}");
     assert_eq!(runs_logged(&log).len(), 3);
 }
@@ -91,13 +112,21 @@ fn wrong_answers_are_not_measured_again() {
     let log = dir.path().join("log");
     runner.set_timing_retries(2);
     let limits = Limits::new().with_time_ms(500);
-    let result = runner.spawn_checked(&logging_busy_loop(&log), "300", "other", &Check::Tokens, limits).unwrap().wait().unwrap();
+    let result = runner
+        .spawn_checked(&logging_busy_loop(&log), "300", "other", &Check::Tokens, limits)
+        .unwrap()
+        .wait()
+        .unwrap();
     assert!(matches!(result, RunResult::Ok { output: false, .. }), "{result:?}");
     assert_eq!(runs_logged(&log).len(), 1);
 }
 
 fn ok<O>(time_ms: u64, output: O) -> RunResult<O> {
-    RunResult::Ok { time_ms, memory_kb: 1, output }
+    RunResult::Ok {
+        time_ms,
+        memory_kb: 1,
+        output,
+    }
 }
 
 #[test]

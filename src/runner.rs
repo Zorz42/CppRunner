@@ -30,10 +30,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// A program's last use is the modification time of its source, as its executable cannot be
 /// written to while it runs on Windows.
 fn mark_used(source: &Path) {
-    let marked = std::fs::File::options().write(true).open(source).and_then(|file| file.set_modified(SystemTime::now()));
+    let marked = std::fs::File::options()
+        .write(true)
+        .open(source)
+        .and_then(|file| file.set_modified(SystemTime::now()));
     match marked {
         Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => debug!("{} is gone, so it was not marked as used", source.display()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            debug!("{} is gone, so it was not marked as used", source.display())
+        }
         Err(err) => warn!("Could not mark {} as used: {err}", source.display()),
     }
 }
@@ -47,10 +52,16 @@ fn remove_file(path: &Path) -> std::io::Result<()> {
 }
 
 fn unused_for(path: &Path) -> Option<Duration> {
-    SystemTime::now().duration_since(path.metadata().ok()?.modified().ok()?).ok()
+    SystemTime::now()
+        .duration_since(path.metadata().ok()?.modified().ok()?)
+        .ok()
 }
 
-fn best_of<O: Output, F: FnMut() -> Result<RunResult<O>>>(retries: usize, limits: Limits, mut run: F) -> Result<RunResult<O>> {
+fn best_of<O: Output, F: FnMut() -> Result<RunResult<O>>>(
+    retries: usize,
+    limits: Limits,
+    mut run: F,
+) -> Result<RunResult<O>> {
     let mut best = run()?;
     if near_the_limit(&best, limits.effective_time_ms()) {
         for _ in 0..retries {
@@ -167,11 +178,16 @@ impl Programs {
     /// the next spawn of the program tries again.
     pub fn executable(&self, program: &Program) -> Result<Arc<Path>> {
         let mut executable = lock(&program.executable);
-        if executable.as_ref().is_none_or(|executable| executable.as_ref().is_ok_and(|path| !path.exists())) {
+        if executable
+            .as_ref()
+            .is_none_or(|executable| executable.as_ref().is_ok_and(|path| !path.exists()))
+        {
             // Copied out first: a guard among the arguments would be held for the whole compile, and
             // so let only one program compile at a time.
             let limits = *lock(&self.compile_limits);
-            let compiled = self.compiler.compile_cached(&self.build_folder, &program.source_code, limits);
+            let compiled = self
+                .compiler
+                .compile_cached(&self.build_folder, &program.source_code, limits);
             *executable = Some(compiled.map(Into::into));
         }
         let executable = executable.as_ref().unwrap_or_else(|| unreachable!("just compiled"));
@@ -180,7 +196,10 @@ impl Programs {
         }
         executable.as_ref().map(Arc::clone).map_err(|err| {
             let mut known = lock(&self.known);
-            if known.get(&program.hash).is_some_and(|known| std::ptr::eq(Arc::as_ptr(known), program)) {
+            if known
+                .get(&program.hash)
+                .is_some_and(|known| std::ptr::eq(Arc::as_ptr(known), program))
+            {
                 known.remove(&program.hash);
             }
             err.duplicate()
@@ -191,7 +210,10 @@ impl Programs {
     fn mark_used(&self, hash: u64) {
         let now = Instant::now();
         let mut marked = lock(&self.marked);
-        if marked.get(&hash).is_none_or(|last| now.duration_since(*last) >= self.mark_interval) {
+        if marked
+            .get(&hash)
+            .is_none_or(|last| now.duration_since(*last) >= self.mark_interval)
+        {
             marked.insert(hash, now);
             drop(marked);
             mark_used(&Compiler::source_path(&self.build_folder, hash));
@@ -279,7 +301,9 @@ impl Runner {
         let compiler = Compiler::detect()?;
         std::fs::create_dir_all(build_folder).map_err(Error::io(build_folder))?;
         let build_folder = canonicalize(build_folder)?;
-        let workers = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).min(MAX_DEFAULT_WORKERS);
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZeroUsize::get)
+            .min(MAX_DEFAULT_WORKERS);
         Ok(Self {
             caching: AtomicBool::new(true),
             timing_retries: AtomicUsize::new(0),
@@ -354,41 +378,74 @@ impl Runner {
         }
         let program = self.program(hash, source_code)?;
         let programs = self.programs.clone();
-        self.queue_measured(key, limits, move || run_executable(&programs.executable(&program)?, &[], &input, limits))
+        self.queue_measured(key, limits, move || {
+            run_executable(&programs.executable(&program)?, &[], &input, limits)
+        })
     }
 
     /// As [`spawn`](Self::spawn), but the output is checked against `answer`, and only whether it
     /// was accepted is kept. That is small, so checked runs are always cached. A checker program is
     /// compiled before the run starts.
-    pub fn spawn_checked<I: Into<Arc<str>>, A: Into<Arc<str>>>(&self, source_code: &str, input: I, answer: A, check: &Check, limits: Limits) -> Result<RunHandle<RunResult<bool>>> {
+    pub fn spawn_checked<I: Into<Arc<str>>, A: Into<Arc<str>>>(
+        &self,
+        source_code: &str,
+        input: I,
+        answer: A,
+        check: &Check,
+        limits: Limits,
+    ) -> Result<RunHandle<RunResult<bool>>> {
         let (input, answer) = (input.into(), answer.into());
         let hash = self.programs.hash(source_code);
         let checker = check.source().map(|checker| (self.programs.hash(checker), checker));
         let checker_hash = checker.map(|(checker_hash, _)| checker_hash);
         let key = Key::checked(hash, &input, check_hash(checker_hash.unwrap_or(0), &answer), limits);
-        if let Some(cached) = self.cached(&key, &[Some(hash), checker_hash].into_iter().flatten().collect::<Vec<_>>()) {
+        if let Some(cached) = self.cached(
+            &key,
+            &[Some(hash), checker_hash].into_iter().flatten().collect::<Vec<_>>(),
+        ) {
             return Ok(cached);
         }
         let program = self.program(hash, source_code)?;
-        let checker = checker.map(|(checker_hash, checker)| self.program(checker_hash, checker)).transpose()?;
+        let checker = checker
+            .map(|(checker_hash, checker)| self.program(checker_hash, checker))
+            .transpose()?;
         let programs = self.programs.clone();
         self.queue_measured(key, limits, move || {
-            let checker = checker.as_ref().map(|checker| programs.executable(checker)).transpose()?;
+            let checker = checker
+                .as_ref()
+                .map(|checker| programs.executable(checker))
+                .transpose()?;
             let output = run_executable(&programs.executable(&program)?, &[], &input, limits)?;
-            checked(output, |output| accepts(checker.as_deref(), &programs.build_folder, &input, &answer, output))
+            checked(output, |output| {
+                accepts(checker.as_deref(), &programs.build_folder, &input, &answer, output)
+            })
         })
     }
 
     /// Queues checking `output` against `answer`: whether `check` accepts it. Only a checker program
     /// is really queued, compiled first if this runner has not yet.
-    pub fn spawn_check<I: Into<Arc<str>>, A: Into<Arc<str>>, O: Into<Arc<str>>>(&self, check: &Check, input: I, answer: A, output: O) -> Result<RunHandle<bool>> {
+    pub fn spawn_check<I: Into<Arc<str>>, A: Into<Arc<str>>, O: Into<Arc<str>>>(
+        &self,
+        check: &Check,
+        input: I,
+        answer: A,
+        output: O,
+    ) -> Result<RunHandle<bool>> {
         let (input, answer, output) = (input.into(), answer.into(), output.into());
         let Some(source_code) = check.source() else {
             return Ok(RunHandle::finished(tokens_match(&output, &answer)));
         };
         let checker = self.program(self.programs.hash(source_code), source_code)?;
         let programs = self.programs.clone();
-        self.queue(move |_cache| accepts(Some(&programs.executable(&checker)?), &programs.build_folder, &input, &answer, &output))
+        self.queue(move |_cache| {
+            accepts(
+                Some(&programs.executable(&checker)?),
+                &programs.build_folder,
+                &input,
+                &answer,
+                &output,
+            )
+        })
     }
 
     /// The program, with its compile queued if it is new to this runner.
@@ -416,7 +473,10 @@ impl Runner {
         if !self.caching.load(Ordering::Relaxed) {
             return None;
         }
-        let cached = self.shared.cache.get(key, self.timing_retries.load(Ordering::Relaxed))?;
+        let cached = self
+            .shared
+            .cache
+            .get(key, self.timing_retries.load(Ordering::Relaxed))?;
         for &hash in programs {
             self.programs.mark_used(hash);
         }
@@ -424,7 +484,12 @@ impl Runner {
     }
 
     /// Queues `run`, retrying it near the time limit, and caches what it gives.
-    fn queue_measured<T: Output + Send + 'static, F: FnMut() -> Result<RunResult<T>> + Send + 'static>(&self, key: Key, limits: Limits, run: F) -> Result<RunHandle<RunResult<T>>> {
+    fn queue_measured<T: Output + Send + 'static, F: FnMut() -> Result<RunResult<T>> + Send + 'static>(
+        &self,
+        key: Key,
+        limits: Limits,
+        run: F,
+    ) -> Result<RunHandle<RunResult<T>>> {
         let caching = self.caching.load(Ordering::Relaxed);
         let retries = self.timing_retries.load(Ordering::Relaxed);
         self.queue(move |cache| {
@@ -436,11 +501,15 @@ impl Runner {
         })
     }
 
-    fn queue<T: Send + 'static, W: FnOnce(&ResultCache) -> Result<T> + Send + 'static>(&self, work: W) -> Result<RunHandle<T>> {
+    fn queue<T: Send + 'static, W: FnOnce(&ResultCache) -> Result<T> + Send + 'static>(
+        &self,
+        work: W,
+    ) -> Result<RunHandle<T>> {
         let (sender, receiver) = mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
         let job = move |cache: &ResultCache| {
-            let result = catch_unwind(AssertUnwindSafe(|| work(cache))).unwrap_or_else(|_panic| Err(Error::run_failed("the worker thread panicked")));
+            let result = catch_unwind(AssertUnwindSafe(|| work(cache)))
+                .unwrap_or_else(|_panic| Err(Error::run_failed("the worker thread panicked")));
             let _ = sender.send(result);
         };
         self.push(
@@ -473,7 +542,9 @@ impl Runner {
 
     fn start_thread(&self, queue: &mut Queue) -> std::io::Result<()> {
         let shared = self.shared.clone();
-        let thread = std::thread::Builder::new().name("cpprunner-worker".to_owned()).spawn(move || shared.work())?;
+        let thread = std::thread::Builder::new()
+            .name("cpprunner-worker".to_owned())
+            .spawn(move || shared.work())?;
         queue.threads += 1;
         lock(&self.threads).push(thread);
         Ok(())
@@ -484,7 +555,9 @@ impl Runner {
     /// Once a program goes, the result cache drops every program whose source is gone.
     fn remove_unused_files(&self) {
         let build_folder = &self.programs.build_folder;
-        let Ok(entries) = std::fs::read_dir(build_folder) else { return };
+        let Ok(entries) = std::fs::read_dir(build_folder) else {
+            return;
+        };
         let mut removed_a_program = false;
         for path in entries.filter_map(|entry| Some(entry.ok()?.path())) {
             if unused_for(&path).is_none_or(|unused| unused < UNUSED_FILE_LIFETIME) {
@@ -492,7 +565,11 @@ impl Runner {
             }
             let removed = if is_program_source(&path) {
                 remove_file(&Compiler::executable_path(&path)).and_then(|()| std::fs::remove_file(&path))
-            } else if path.is_dir() && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH_PREFIX)) {
+            } else if path.is_dir()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with(SCRATCH_PREFIX))
+            {
                 std::fs::remove_dir_all(&path)
             } else {
                 continue;
@@ -507,9 +584,11 @@ impl Runner {
         }
         if removed_a_program {
             let mut present = HashMap::new();
-            self.shared
-                .cache
-                .retain_programs(|hash| *present.entry(hash).or_insert_with(|| Compiler::source_path(build_folder, hash).exists()));
+            self.shared.cache.retain_programs(|hash| {
+                *present
+                    .entry(hash)
+                    .or_insert_with(|| Compiler::source_path(build_folder, hash).exists())
+            });
         }
     }
 }

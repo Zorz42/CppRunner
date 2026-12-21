@@ -19,7 +19,11 @@ const ENDED_INTERVAL_MS: u8 = 10;
 
 pub fn limit(command: &mut Command, limits: Limits) {
     let cpu_seconds = limits.cpu_seconds();
-    let memory_cap = if cfg!(target_os = "linux") { limits.memory_cap_bytes() } else { None };
+    let memory_cap = if cfg!(target_os = "linux") {
+        limits.memory_cap_bytes()
+    } else {
+        None
+    };
     #[cfg(target_os = "linux")]
     let parent = nix::unistd::getpid();
 
@@ -70,7 +74,11 @@ pub fn until_ended<P: AsFd>(pipe: P, ended: &AtomicBool) -> UntilEnded<'_, P> {
 
 impl<P: AsFd> UntilEnded<'_, P> {
     /// Does `transfer` once the pipe is ready, or gives zero if it is not and the program has ended.
-    fn when_ready<F: FnMut(&mut P) -> io::Result<usize>>(&mut self, events: PollFlags, mut transfer: F) -> io::Result<usize> {
+    fn when_ready<F: FnMut(&mut P) -> io::Result<usize>>(
+        &mut self,
+        events: PollFlags,
+        mut transfer: F,
+    ) -> io::Result<usize> {
         loop {
             // Checked first, so that whatever the program did before it ended is seen by `transfer`.
             let ended = self.ended.load(Ordering::Acquire);
@@ -135,7 +143,15 @@ pub fn wait(program: &mut Child, _limits: Limits, deadline: Option<Instant>) -> 
 fn has_ended(pid: libc::pid_t) -> io::Result<bool> {
     loop {
         let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &raw mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT) } == 0 {
+        if unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &raw mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            )
+        } == 0
+        {
             return Ok(unsafe { info.si_pid() } != 0);
         }
         let err = io::Error::last_os_error();
@@ -170,6 +186,10 @@ fn wait4(pid: libc::pid_t) -> io::Result<Usage> {
         failure,
         cpu_time_ms: ms(usage.ru_utime) + ms(usage.ru_stime),
         // ru_maxrss is in bytes on macOS and in kilobytes elsewhere.
-        peak_memory_kb: if cfg!(target_os = "macos") { peak_memory / 1024 } else { peak_memory },
+        peak_memory_kb: if cfg!(target_os = "macos") {
+            peak_memory / 1024
+        } else {
+            peak_memory
+        },
     })
 }

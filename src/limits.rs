@@ -69,7 +69,8 @@ impl Limits {
 
     /// Only stops runaway programs; the measured peak is what is compared with the limit.
     pub(crate) fn memory_cap_bytes(self) -> Option<u64> {
-        self.memory_kb.map(|memory_kb| memory_kb.saturating_mul(2048).saturating_add(1 << 30))
+        self.memory_kb
+            .map(|memory_kb| memory_kb.saturating_mul(2048).saturating_add(1 << 30))
     }
 
     pub(crate) const fn wall_clock(self) -> Duration {

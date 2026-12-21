@@ -95,7 +95,10 @@ fn keep_better(entries: &mut HashMap<Key, Measured>, key: Key, new: Measured) ->
 
 impl ResultCache {
     pub const fn new(path: PathBuf) -> Self {
-        Self { path, entries: OnceLock::new() }
+        Self {
+            path,
+            entries: OnceLock::new(),
+        }
     }
 
     fn entries(&self) -> &Mutex<HashMap<Key, Measured>> {
@@ -123,8 +126,12 @@ impl ResultCache {
     pub fn insert<T: Output>(&self, key: Key, result: &RunResult<T>, retries: usize) {
         let Some(entry) = T::entry(result) else { return };
         let Ok(mut entries) = self.entries().lock() else { return };
-        let Some(measured) = keep_better(&mut entries, key, Measured { entry, retries }) else { return };
-        let Ok(mut line) = serde_json::to_string(&(key, measured)) else { return };
+        let Some(measured) = keep_better(&mut entries, key, Measured { entry, retries }) else {
+            return;
+        };
+        let Ok(mut line) = serde_json::to_string(&(key, measured)) else {
+            return;
+        };
         line.push('\n');
         if let Err(err) = self.append(&line) {
             warn!("Could not write to the result cache {}: {err}", self.path.display());
@@ -133,7 +140,11 @@ impl ResultCache {
 
     /// A run cut short may leave half a line, which `line` must not continue.
     fn append(&self, line: &str) -> std::io::Result<()> {
-        let mut file = OpenOptions::new().create(true).read(true).append(true).open(&self.path)?;
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&self.path)?;
         let mut last = *b"\n";
         if let Some(last_byte) = file.metadata()?.len().checked_sub(1) {
             file.seek(SeekFrom::Start(last_byte))?;

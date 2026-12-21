@@ -8,10 +8,13 @@ use std::sync::Once;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
-use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY, JOB_OBJECT_LIMIT_PROCESS_TIME, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+    JOB_OBJECT_LIMIT_PROCESS_TIME, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject,
 };
 use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, GetProcessTimes};
 
@@ -43,13 +46,19 @@ impl Job {
 
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_PROCESS_TIME;
-        info.BasicLimitInformation.PerProcessUserTimeLimit = i64::try_from((limits.cpu_seconds() + 5).saturating_mul(10_000_000)).unwrap_or(i64::MAX);
+        info.BasicLimitInformation.PerProcessUserTimeLimit =
+            i64::try_from((limits.cpu_seconds() + 5).saturating_mul(10_000_000)).unwrap_or(i64::MAX);
         if let Some(cap) = limits.memory_cap_bytes() {
             info.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
             info.ProcessMemoryLimit = usize::try_from(cap).unwrap_or(usize::MAX);
         }
         unsafe {
-            SetInformationJobObject(job.0, JobObjectExtendedLimitInformation, (&raw const info).cast(), size_of_val(&info) as u32);
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            );
             AssignProcessToJobObject(job.0, program);
         }
         Some(job)
@@ -57,8 +66,20 @@ impl Job {
 
     fn peak_memory_kb(&self) -> u64 {
         let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        let ok = unsafe { QueryInformationJobObject(self.0, JobObjectExtendedLimitInformation, (&raw mut info).cast(), size_of_val(&info) as u32, std::ptr::null_mut()) };
-        if ok == 0 { 0 } else { info.PeakProcessMemoryUsed as u64 / 1024 }
+        let ok = unsafe {
+            QueryInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                (&raw mut info).cast(),
+                size_of_val(&info) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            0
+        } else {
+            info.PeakProcessMemoryUsed as u64 / 1024
+        }
     }
 }
 
@@ -71,10 +92,27 @@ impl Drop for Job {
 }
 
 fn cpu_time_ms(process: HANDLE) -> u64 {
-    let (mut creation, mut exit, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-    let ok = unsafe { GetProcessTimes(process, &raw mut creation, &raw mut exit, &raw mut kernel, &raw mut user) };
+    let (mut creation, mut exit, mut kernel, mut user) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let ok = unsafe {
+        GetProcessTimes(
+            process,
+            &raw mut creation,
+            &raw mut exit,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
     let ticks = |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-    if ok == 0 { 0 } else { (ticks(kernel) + ticks(user)) / 10_000 }
+    if ok == 0 {
+        0
+    } else {
+        (ticks(kernel) + ticks(user)) / 10_000
+    }
 }
 
 pub fn wait(program: &mut Child, limits: Limits, deadline: Option<Instant>) -> io::Result<Usage> {

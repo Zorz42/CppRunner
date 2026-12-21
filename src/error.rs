@@ -54,7 +54,10 @@ pub enum Error {
 
 impl Error {
     pub(crate) fn io(path: &Path) -> impl FnOnce(std::io::Error) -> Self + '_ {
-        |source| Self::Io { source, path: path.to_path_buf() }
+        |source| Self::Io {
+            source,
+            path: path.to_path_buf(),
+        }
     }
 
     /// A copy of a compile's error, for every run of the program. An I/O error keeps its kind and
@@ -74,7 +77,9 @@ impl Error {
     }
 
     pub(crate) fn run_failed(details: impl Into<String>) -> Self {
-        Self::RunFailed { details: details.into() }
+        Self::RunFailed {
+            details: details.into(),
+        }
     }
 }
 

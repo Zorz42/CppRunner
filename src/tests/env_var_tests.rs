@@ -8,14 +8,25 @@ const IN_CHILD: &str = "CPPRUNNER_TEST_IN_CHILD";
 /// test binary, running only `runner_in_child`.
 fn finds_compiler(compiler: Option<&str>) -> bool {
     let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", "tests::env_var_tests::runner_in_child", "--nocapture", "--test-threads=1"]).env(IN_CHILD, "1");
+    command
+        .args([
+            "--exact",
+            "tests::env_var_tests::runner_in_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(IN_CHILD, "1");
     match compiler {
         Some(compiler) => command.env(COMPILER_ENV_VAR, compiler),
         None => command.env_remove(COMPILER_ENV_VAR),
     };
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(stdout.contains("1 passed"), "the child test did not run: {stdout}");
     stdout.contains("compiler found")
 }
@@ -31,7 +42,12 @@ fn runner_in_child() {
         println!("no compiler");
         return;
     }
-    runner.unwrap().spawn("int main() {}", "", crate::Limits::default()).unwrap().wait().unwrap();
+    runner
+        .unwrap()
+        .spawn("int main() {}", "", crate::Limits::default())
+        .unwrap()
+        .wait()
+        .unwrap();
     println!("compiler found");
 }
 

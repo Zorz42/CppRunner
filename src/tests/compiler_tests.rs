@@ -28,13 +28,22 @@ fn env_var_names_the_compiler() {
 
 #[test]
 fn env_var_naming_no_compiler_is_an_error_without_fallback() {
-    assert!(matches!(find_compiler(Some(OsStr::new("no-such-compiler-cpprunner"))), Err(Error::CompilerNotFound)));
-    assert!(matches!(find_compiler(Some(OsStr::new("/no/such/dir/g++"))), Err(Error::CompilerNotFound)));
+    assert!(matches!(
+        find_compiler(Some(OsStr::new("no-such-compiler-cpprunner"))),
+        Err(Error::CompilerNotFound)
+    ));
+    assert!(matches!(
+        find_compiler(Some(OsStr::new("/no/such/dir/g++"))),
+        Err(Error::CompilerNotFound)
+    ));
 }
 
 #[test]
 fn empty_env_var_counts_as_unset() {
-    assert_eq!(find_compiler(Some(OsStr::new(""))).unwrap(), find_compiler(None).unwrap());
+    assert_eq!(
+        find_compiler(Some(OsStr::new(""))).unwrap(),
+        find_compiler(None).unwrap()
+    );
 }
 
 #[test]
@@ -47,14 +56,22 @@ fn detect_finds_an_executable() {
 #[test]
 fn compile_and_run() {
     let dir = TempDir::new().unwrap();
-    let executable = compile(dir.path(), "#include <iostream>\nint main() { std::cout << 1234567 << std::endl; }").unwrap();
+    let executable = compile(
+        dir.path(),
+        "#include <iostream>\nint main() { std::cout << 1234567 << std::endl; }",
+    )
+    .unwrap();
     assert!(stdout_of(&executable).contains("1234567"));
 }
 
 #[test]
 fn compiles_as_cpp17() {
     let dir = TempDir::new().unwrap();
-    compile(dir.path(), "#include <optional>\nint main() { std::optional<int> x = 1; if constexpr (true) { return *x - 1; } }").unwrap();
+    compile(
+        dir.path(),
+        "#include <optional>\nint main() { std::optional<int> x = 1; if constexpr (true) { return *x - 1; } }",
+    )
+    .unwrap();
 }
 
 #[test]
@@ -70,9 +87,11 @@ fn compile_error_keeps_the_messages() {
 #[test]
 fn missing_source_is_a_compiler_error() {
     let dir = TempDir::new().unwrap();
-    let result = Compiler::detect()
-        .unwrap()
-        .compile(&dir.path().join("missing.cpp"), &dir.path().join("missing"), Runner::DEFAULT_COMPILE_LIMITS);
+    let result = Compiler::detect().unwrap().compile(
+        &dir.path().join("missing.cpp"),
+        &dir.path().join("missing"),
+        Runner::DEFAULT_COMPILE_LIMITS,
+    );
     assert!(matches!(result, Err(Error::CompilerError { .. })), "{result:?}");
 }
 
@@ -89,8 +108,14 @@ fn executable_path_sits_next_to_the_source() {
 fn program_hash_depends_on_the_source() {
     let compiler = Compiler::detect().unwrap();
     assert_eq!(compiler.program_hash(HELLO_WORLD), compiler.program_hash(HELLO_WORLD));
-    assert_eq!(compiler.program_hash(HELLO_WORLD), Compiler::detect().unwrap().program_hash(HELLO_WORLD));
-    assert_ne!(compiler.program_hash(HELLO_WORLD), compiler.program_hash("int main() {}"));
+    assert_eq!(
+        compiler.program_hash(HELLO_WORLD),
+        Compiler::detect().unwrap().program_hash(HELLO_WORLD)
+    );
+    assert_ne!(
+        compiler.program_hash(HELLO_WORLD),
+        compiler.program_hash("int main() {}")
+    );
 }
 
 #[test]
@@ -98,13 +123,20 @@ fn compile_cached_reuses_the_executable() {
     let dir = TempDir::new().unwrap();
     let build_folder = canonicalize(dir.path()).unwrap();
     let compiler = Compiler::detect().unwrap();
-    let first = compiler.compile_cached(&build_folder, HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS).unwrap();
+    let first = compiler
+        .compile_cached(&build_folder, HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS)
+        .unwrap();
     let modified = std::fs::metadata(&first).unwrap().modified().unwrap();
 
-    let second = compiler.compile_cached(&build_folder, HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS).unwrap();
+    let second = compiler
+        .compile_cached(&build_folder, HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS)
+        .unwrap();
 
     assert_eq!(first, second);
-    assert_eq!(std::fs::read_to_string(first.with_extension("cpp")).unwrap(), HELLO_WORLD);
+    assert_eq!(
+        std::fs::read_to_string(first.with_extension("cpp")).unwrap(),
+        HELLO_WORLD
+    );
     assert!(stdout_of(&first).contains("Hello, World!"));
     assert_eq!(std::fs::metadata(&second).unwrap().modified().unwrap(), modified);
     assert_eq!(files_in(dir.path()).len(), 2, "{:?}", files_in(dir.path()));
@@ -113,9 +145,11 @@ fn compile_cached_reuses_the_executable() {
 #[test]
 fn compile_cached_failure_keeps_only_the_source() {
     let dir = TempDir::new().unwrap();
-    let result = Compiler::detect()
-        .unwrap()
-        .compile_cached(&canonicalize(dir.path()).unwrap(), "int main() { oops }", Runner::DEFAULT_COMPILE_LIMITS);
+    let result = Compiler::detect().unwrap().compile_cached(
+        &canonicalize(dir.path()).unwrap(),
+        "int main() { oops }",
+        Runner::DEFAULT_COMPILE_LIMITS,
+    );
     assert!(matches!(result, Err(Error::CompilerError { .. })));
 
     let files = files_in(dir.path());
@@ -127,8 +161,13 @@ fn compile_cached_failure_keeps_only_the_source() {
 #[cfg(unix)]
 fn no_executable_is_left_without_its_source() {
     let (tools, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-    let loses_the_source = crate::tests::common::fake_compiler(tools.path(), "rm \"$(dirname \"$output\")\"/*.cpp\n: > \"$output\"");
-    let result = loses_the_source.compile_cached(&canonicalize(dir.path()).unwrap(), "int main() {}", Runner::DEFAULT_COMPILE_LIMITS);
+    let loses_the_source =
+        crate::tests::common::fake_compiler(tools.path(), "rm \"$(dirname \"$output\")\"/*.cpp\n: > \"$output\"");
+    let result = loses_the_source.compile_cached(
+        &canonicalize(dir.path()).unwrap(),
+        "int main() {}",
+        Runner::DEFAULT_COMPILE_LIMITS,
+    );
     assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
     assert_eq!(files_in(dir.path()), Vec::<PathBuf>::new());
 }
@@ -151,14 +190,29 @@ fn runner_reuses_what_another_compiled() {
     let dir = TempDir::new().unwrap();
     let compiled = Compiler::detect()
         .unwrap()
-        .compile_cached(&canonicalize(dir.path()).unwrap(), HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS)
+        .compile_cached(
+            &canonicalize(dir.path()).unwrap(),
+            HELLO_WORLD,
+            Runner::DEFAULT_COMPILE_LIMITS,
+        )
         .unwrap();
     let modified = std::fs::metadata(&compiled).unwrap().modified().unwrap();
 
-    Runner::new(dir.path()).unwrap().spawn(HELLO_WORLD, "", crate::Limits::default()).unwrap().wait().unwrap();
+    Runner::new(dir.path())
+        .unwrap()
+        .spawn(HELLO_WORLD, "", crate::Limits::default())
+        .unwrap()
+        .wait()
+        .unwrap();
 
     assert_eq!(std::fs::metadata(&compiled).unwrap().modified().unwrap(), modified);
-    assert_eq!(files_in(dir.path()).into_iter().filter(|file| !file.ends_with("results.cache")).count(), 2);
+    assert_eq!(
+        files_in(dir.path())
+            .into_iter()
+            .filter(|file| !file.ends_with("results.cache"))
+            .count(),
+        2
+    );
 }
 
 /// A program whose initializer the preprocessor expands to `10^levels` numbers. A million take a
@@ -166,9 +220,19 @@ fn runner_reuses_what_another_compiled() {
 pub fn macro_bomb(levels: usize) -> String {
     let mut source = String::from("#define L0 1,1,1,1,1,1,1,1,1,1\n");
     for level in 1..levels {
-        writeln!(source, "#define L{level} {}", vec![format!("L{}", level - 1); 10].join(",")).unwrap();
+        writeln!(
+            source,
+            "#define L{level} {}",
+            vec![format!("L{}", level - 1); 10].join(",")
+        )
+        .unwrap();
     }
-    writeln!(source, "int numbers[] = {{ L{} }};\nint main() {{ return numbers[0] - 1; }}", levels - 1).unwrap();
+    writeln!(
+        source,
+        "int numbers[] = {{ L{} }};\nint main() {{ return numbers[0] - 1; }}",
+        levels - 1
+    )
+    .unwrap();
     source
 }
 
@@ -183,9 +247,11 @@ fn compile_error(result: crate::Result<PathBuf>) -> String {
 fn a_compile_over_the_time_limit_is_stopped() {
     let dir = TempDir::new().unwrap();
     let start = Instant::now();
-    let result = Compiler::detect()
-        .unwrap()
-        .compile_cached(&canonicalize(dir.path()).unwrap(), &macro_bomb(7), Limits::new().with_time_ms(500));
+    let result = Compiler::detect().unwrap().compile_cached(
+        &canonicalize(dir.path()).unwrap(),
+        &macro_bomb(7),
+        Limits::new().with_time_ms(500),
+    );
     let stderr = compile_error(result);
     assert!(stderr.contains("limit of 500 ms"), "{stderr}");
     assert!(start.elapsed() < Duration::from_secs(8), "took {:?}", start.elapsed());
@@ -219,7 +285,11 @@ fn diagnostics_are_cut_at_the_output_limit() {
         output_bytes: 100,
         ..Runner::DEFAULT_COMPILE_LIMITS
     };
-    let stderr = compile_error(compile_with(dir.path(), "int main() { undeclared_identifier_xyz; }", limits));
+    let stderr = compile_error(compile_with(
+        dir.path(),
+        "int main() { undeclared_identifier_xyz; }",
+        limits,
+    ));
     assert!(stderr.len() <= 100, "{stderr}");
 }
 

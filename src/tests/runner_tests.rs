@@ -1,5 +1,8 @@
 use crate::cache::MAX_CACHED_OUTPUT_BYTES;
-use crate::tests::common::{ECHO, HELLO_WORLD, assert_output, binaries_in, files_in, limits, logging_echo, precompile, run_on, runner, runs_logged};
+use crate::tests::common::{
+    ECHO, HELLO_WORLD, assert_output, binaries_in, files_in, limits, logging_echo, precompile, run_on, runner,
+    runs_logged,
+};
 use crate::tests::compiler_tests::macro_bomb;
 use crate::{Error, Limits, RunHandle, RunResult, Runner};
 #[cfg(unix)]
@@ -30,15 +33,24 @@ fn types_are_thread_safe() {
 #[test]
 fn run_program() {
     let (_dir, runner) = runner();
-    assert_output(&run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(), "Hello, World!");
+    assert_output(
+        &run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(),
+        "Hello, World!",
+    );
 }
 
 #[test]
 fn compile_error() {
     let (_dir, runner) = runner();
     let faulty = "int main() { compile error here }";
-    assert!(matches!(run_on(&runner, faulty, "", limits(1000)), Err(Error::CompilerError { .. })));
-    assert!(matches!(runner.spawn(faulty, "", limits(1000)).unwrap().wait(), Err(Error::CompilerError { .. })));
+    assert!(matches!(
+        run_on(&runner, faulty, "", limits(1000)),
+        Err(Error::CompilerError { .. })
+    ));
+    assert!(matches!(
+        runner.spawn(faulty, "", limits(1000)).unwrap().wait(),
+        Err(Error::CompilerError { .. })
+    ));
     assert!(matches!(runner.compile(faulty), Err(Error::CompilerError { .. })));
 }
 
@@ -46,11 +58,16 @@ fn compile_error() {
 fn every_queued_run_of_a_program_that_does_not_compile_gets_the_error() {
     let (_dir, runner) = runner();
     let faulty = "int main() { compile error here }";
-    let handles: Vec<_> = (0..3).map(|i| runner.spawn(faulty, i.to_string(), limits(1000)).unwrap()).collect();
+    let handles: Vec<_> = (0..3)
+        .map(|i| runner.spawn(faulty, i.to_string(), limits(1000)).unwrap())
+        .collect();
     for handle in handles {
         assert!(matches!(handle.wait(), Err(Error::CompilerError { .. })));
     }
-    assert!(matches!(run_on(&runner, faulty, "later", limits(1000)), Err(Error::CompilerError { .. })));
+    assert!(matches!(
+        run_on(&runner, faulty, "later", limits(1000)),
+        Err(Error::CompilerError { .. })
+    ));
 }
 
 #[test]
@@ -75,7 +92,10 @@ fn compile_compiles_ahead_of_running() {
 #[test]
 fn a_cached_result_needs_no_compiling() {
     let dir = TempDir::new().unwrap();
-    assert_output(&run_on(&Runner::new(dir.path()).unwrap(), ECHO, "5", limits(1000)).unwrap(), "5");
+    assert_output(
+        &run_on(&Runner::new(dir.path()).unwrap(), ECHO, "5", limits(1000)).unwrap(),
+        "5",
+    );
     std::fs::remove_file(&binaries_in(dir.path())[0]).unwrap();
 
     let runner = Runner::new(dir.path()).unwrap();
@@ -101,7 +121,12 @@ fn many_programs_many_inputs() {
         .collect();
 
     let handles: Vec<Vec<RunHandle>> = (0..20)
-        .map(|i| programs.iter().map(|program| runner.spawn(program, format!("{i}\n"), limits(1000)).unwrap()).collect())
+        .map(|i| {
+            programs
+                .iter()
+                .map(|program| runner.spawn(program, format!("{i}\n"), limits(1000)).unwrap())
+                .collect()
+        })
         .collect();
 
     for (i, row) in handles.into_iter().enumerate() {
@@ -127,7 +152,10 @@ fn build_folder_is_created() {
     let dir = TempDir::new().unwrap();
     let nested = dir.path().join("a").join("b");
     let runner = Runner::new(&nested).unwrap();
-    assert_output(&run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(), "Hello, World!");
+    assert_output(
+        &run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(),
+        "Hello, World!",
+    );
     assert!(nested.is_dir());
 }
 
@@ -144,7 +172,10 @@ fn runners_sharing_a_build_folder() {
     for worker in workers {
         assert_output(&worker.join().unwrap().unwrap(), "Hello, World!");
     }
-    let files: Vec<_> = files_in(dir.path()).into_iter().filter(|path| path.file_name().unwrap() != "results.cache").collect();
+    let files: Vec<_> = files_in(dir.path())
+        .into_iter()
+        .filter(|path| path.file_name().unwrap() != "results.cache")
+        .collect();
     assert_eq!(files.len(), 2, "{files:?}");
 }
 
@@ -153,7 +184,14 @@ fn one_runner_shared_between_threads() {
     let (_dir, runner) = runner();
     let runner = &runner;
     std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..8).map(|i| (i, scope.spawn(move || run_on(runner, ECHO, &i.to_string(), limits(5000))))).collect();
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                (
+                    i,
+                    scope.spawn(move || run_on(runner, ECHO, &i.to_string(), limits(5000))),
+                )
+            })
+            .collect();
         for (i, thread) in threads {
             assert_output(&thread.join().unwrap().unwrap(), &i.to_string());
         }
@@ -184,7 +222,10 @@ fn a_missing_binary_is_compiled_again() {
     run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap();
     std::fs::remove_file(&binaries_in(dir.path())[0]).unwrap();
 
-    assert_output(&run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(), "Hello, World!");
+    assert_output(
+        &run_on(&runner, HELLO_WORLD, "", limits(1000)).unwrap(),
+        "Hello, World!",
+    );
 }
 
 #[test]
@@ -194,7 +235,9 @@ fn runs_start_in_the_order_they_are_spawned() {
     let log = dir.path().join("log");
     let program = logging_echo(&log);
 
-    let handles: Vec<_> = (0..20).map(|i| runner.spawn(&program, i.to_string(), limits(5000)).unwrap()).collect();
+    let handles: Vec<_> = (0..20)
+        .map(|i| runner.spawn(&program, i.to_string(), limits(5000)).unwrap())
+        .collect();
     for (i, handle) in handles.into_iter().enumerate() {
         assert_output(&handle.wait().unwrap(), &i.to_string());
     }
@@ -206,7 +249,13 @@ fn results_come_back_whatever_the_number_of_workers() {
     let (_dir, runner) = runner();
     for workers in [1, 3, 16] {
         runner.set_workers(workers);
-        let handles: Vec<_> = (0..40).map(|i| runner.spawn(ECHO, format!("{}", workers * 100 + i), limits(5000)).unwrap()).collect();
+        let handles: Vec<_> = (0..40)
+            .map(|i| {
+                runner
+                    .spawn(ECHO, format!("{}", workers * 100 + i), limits(5000))
+                    .unwrap()
+            })
+            .collect();
         for (i, handle) in handles.into_iter().enumerate() {
             assert_output(&handle.wait().unwrap(), &(workers * 100 + i).to_string());
         }
@@ -226,11 +275,17 @@ fn runs_go_in_parallel() {
     runner.set_workers(4);
     precompile(dir.path(), SLEEP_300_MS);
     let start = Instant::now();
-    let handles: Vec<_> = (0..4).map(|i| runner.spawn(SLEEP_300_MS, i.to_string(), limits(1000)).unwrap()).collect();
+    let handles: Vec<_> = (0..4)
+        .map(|i| runner.spawn(SLEEP_300_MS, i.to_string(), limits(1000)).unwrap())
+        .collect();
     for handle in handles {
         assert!(matches!(handle.wait().unwrap(), RunResult::Ok { .. }));
     }
-    assert!(start.elapsed() < Duration::from_millis(1000), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_millis(1000),
+        "took {:?}",
+        start.elapsed()
+    );
 }
 
 /// The compiler gives up unless another compile starts while it waits.
@@ -244,7 +299,8 @@ fn programs_compile_in_parallel() {
     let compiler = fake_compiler(tools.path(), waits_for_another);
     let programs = &Programs::new(compiler, canonicalize(dir.path()).unwrap(), MARK_INTERVAL);
     std::thread::scope(|scope| {
-        let compiles = [1, 2].map(|hash| scope.spawn(move || programs.executable(&programs.program(hash, &format!("// {hash}")).0)));
+        let compiles = [1, 2]
+            .map(|hash| scope.spawn(move || programs.executable(&programs.program(hash, &format!("// {hash}")).0)));
         for compile in compiles {
             compile.join().unwrap().unwrap();
         }
@@ -258,11 +314,17 @@ fn fewer_workers_run_fewer_at_once() {
     run_on(&runner, SLEEP_300_MS, "warm", limits(1000)).unwrap();
     runner.set_workers(1);
     let start = Instant::now();
-    let handles: Vec<_> = (0..3).map(|i| runner.spawn(SLEEP_300_MS, i.to_string(), limits(1000)).unwrap()).collect();
+    let handles: Vec<_> = (0..3)
+        .map(|i| runner.spawn(SLEEP_300_MS, i.to_string(), limits(1000)).unwrap())
+        .collect();
     for handle in handles {
         handle.wait().unwrap();
     }
-    assert!(start.elapsed() >= Duration::from_millis(850), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() >= Duration::from_millis(850),
+        "took {:?}",
+        start.elapsed()
+    );
 }
 
 #[test]
@@ -319,8 +381,13 @@ fn dropping_the_runner_cancels_queued_runs() {
 #[test]
 fn handles_can_be_waited_for_on_other_threads() {
     let (_dir, runner) = runner();
-    let handles: Vec<_> = (0..4).map(|i| runner.spawn(ECHO, i.to_string(), limits(1000)).unwrap()).collect();
-    let threads: Vec<_> = handles.into_iter().map(|handle| std::thread::spawn(move || handle.wait())).collect();
+    let handles: Vec<_> = (0..4)
+        .map(|i| runner.spawn(ECHO, i.to_string(), limits(1000)).unwrap())
+        .collect();
+    let threads: Vec<_> = handles
+        .into_iter()
+        .map(|handle| std::thread::spawn(move || handle.wait()))
+        .collect();
     for (i, thread) in threads.into_iter().enumerate() {
         assert_output(&thread.join().unwrap().unwrap(), &i.to_string());
     }
@@ -355,7 +422,10 @@ fn large_outputs_are_not_cached() {
 
     for _ in 0..2 {
         assert_output(&run_on(&runner, &program, &long, limits(1000)).unwrap(), &long);
-        assert_output(&run_on(&runner, &program, &longest_cached, limits(1000)).unwrap(), &longest_cached);
+        assert_output(
+            &run_on(&runner, &program, &longest_cached, limits(1000)).unwrap(),
+            &longest_cached,
+        );
     }
     assert_eq!(runs_logged(&log), [long.clone(), longest_cached, long]);
 }
@@ -365,23 +435,39 @@ fn failures_are_cached() {
     let (dir, runner) = runner();
     let log = dir.path().join("log");
     let log_in_source = log.to_string_lossy().replace('\\', "/");
-    let failing = |body: &str| format!("#include <fstream>\n#include <vector>\nint main() {{ std::ofstream(\"{log_in_source}\", std::ios::app) << \"run\\n\"; {body} }}");
+    let failing = |body: &str| {
+        format!(
+            "#include <fstream>\n#include <vector>\nint main() {{ std::ofstream(\"{log_in_source}\", std::ios::app) << \"run\\n\"; {body} }}"
+        )
+    };
     let programs = [
         failing("volatile bool forever = true; while (forever) {}"),
         failing("return 3;"),
-        failing("std::vector<char> v(100 << 20, 1); volatile char* p = v.data(); long long sum = 0; for (size_t i = 0; i < v.size(); i += 4096) sum += p[i]; return sum == 0;"),
+        failing(
+            "std::vector<char> v(100 << 20, 1); volatile char* p = v.data(); long long sum = 0; for (size_t i = 0; i < v.size(); i += 4096) sum += p[i]; return sum == 0;",
+        ),
     ];
     let limits = Limits::new().with_time_ms(200).with_memory_mb(32);
 
-    let first: Vec<_> = programs.iter().map(|program| run_on(&runner, program, "", limits).unwrap()).collect();
+    let first: Vec<_> = programs
+        .iter()
+        .map(|program| run_on(&runner, program, "", limits).unwrap())
+        .collect();
     assert_eq!(first[0], RunResult::TimedOut);
     assert_eq!(first[1], RunResult::ExitCode(3));
     assert_eq!(first[2], RunResult::MemoryLimitExceeded);
 
     let start = Instant::now();
-    let again: Vec<_> = programs.iter().map(|program| run_on(&runner, program, "", limits).unwrap()).collect();
+    let again: Vec<_> = programs
+        .iter()
+        .map(|program| run_on(&runner, program, "", limits).unwrap())
+        .collect();
     assert_eq!(again, first);
-    assert!(start.elapsed() < Duration::from_millis(150), "cached results took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_millis(150),
+        "cached results took {:?}",
+        start.elapsed()
+    );
     assert_eq!(runs_logged(&log).len(), 3);
 }
 
@@ -395,7 +481,16 @@ fn cache_is_keyed_by_input_and_limits() {
     run_on(&runner, &program, "b", limits(1000)).unwrap();
     run_on(&runner, &program, "a", limits(2000)).unwrap();
     run_on(&runner, &program, "a", limits(1000).with_memory_mb(512)).unwrap();
-    run_on(&runner, &program, "a", Limits { output_bytes: 10, ..limits(1000) }).unwrap();
+    run_on(
+        &runner,
+        &program,
+        "a",
+        Limits {
+            output_bytes: 10,
+            ..limits(1000)
+        },
+    )
+    .unwrap();
     run_on(&runner, &program, "a", limits(1000)).unwrap();
 
     assert_eq!(runs_logged(&log), ["a", "b", "a", "a", "a"]);
@@ -444,7 +539,11 @@ fn result_cache_is_shared_through_the_build_folder() {
 #[test]
 fn damaged_cache_file_is_ignored() {
     let (dir, runner) = runner();
-    std::fs::write(dir.path().join("results.cache"), "garbage\n0 1 2\n\u{0}\u{1}\nffff ffff 1 - 1 OK 1 1 -zz\n").unwrap();
+    std::fs::write(
+        dir.path().join("results.cache"),
+        "garbage\n0 1 2\n\u{0}\u{1}\nffff ffff 1 - 1 OK 1 1 -zz\n",
+    )
+    .unwrap();
     assert_output(&run_on(&runner, ECHO, "9", limits(1000)).unwrap(), "9");
 }
 
@@ -456,13 +555,19 @@ fn raising_the_workers_starts_queued_runs() {
     runner.set_result_cache(false);
     runner.set_workers(1);
     let start = Instant::now();
-    let handles: Vec<_> = (0..4).map(|i| runner.spawn(SLEEP_MS, format!("{}", 600 + i), Limits::new()).unwrap()).collect();
+    let handles: Vec<_> = (0..4)
+        .map(|i| runner.spawn(SLEEP_MS, format!("{}", 600 + i), Limits::new()).unwrap())
+        .collect();
     runner.set_workers(4);
     for handle in handles {
         handle.wait().unwrap();
     }
     // One at a time they take 2.4 s; four at once from the second on, 1.2 s.
-    assert!(start.elapsed() < Duration::from_millis(2000), "took {:?}", start.elapsed());
+    assert!(
+        start.elapsed() < Duration::from_millis(2000),
+        "took {:?}",
+        start.elapsed()
+    );
 }
 
 #[test]
@@ -484,7 +589,13 @@ fn compile_limits_apply_to_every_compile() {
     runner.set_compile_limits(Limits::new().with_time_ms(500));
     let bomb = macro_bomb(7);
     let compiled = runner.compile(&bomb);
-    assert!(matches!(&compiled, Err(Error::CompilerError { stderr, .. }) if stderr.contains("limit of 500 ms")), "{compiled:?}");
+    assert!(
+        matches!(&compiled, Err(Error::CompilerError { stderr, .. }) if stderr.contains("limit of 500 ms")),
+        "{compiled:?}"
+    );
     let ran = run_on(&runner, &bomb, "", Limits::new());
-    assert!(matches!(&ran, Err(Error::CompilerError { stderr, .. }) if stderr.contains("limit of 500 ms")), "{ran:?}");
+    assert!(
+        matches!(&ran, Err(Error::CompilerError { stderr, .. }) if stderr.contains("limit of 500 ms")),
+        "{ran:?}"
+    );
 }

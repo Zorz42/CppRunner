@@ -44,23 +44,36 @@ pub fn accepts(checker: Option<&Path>, build_folder: &Path, input: &str, answer:
     let Some(checker) = checker else {
         return Ok(tokens_match(output, answer));
     };
-    let scratch = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir_in(build_folder).map_err(Error::io(build_folder))?;
+    let scratch = tempfile::Builder::new()
+        .prefix(SCRATCH_PREFIX)
+        .tempdir_in(build_folder)
+        .map_err(Error::io(build_folder))?;
     let write = |name: &str, contents: &str| {
         let path = scratch.path().join(name);
         std::fs::write(&path, contents).map_err(Error::io(&path)).map(|()| path)
     };
-    let (input, output, answer) = (write("input.txt", input)?, write("output.txt", output)?, write("answer.txt", answer)?);
+    let (input, output, answer) = (
+        write("input.txt", input)?,
+        write("output.txt", output)?,
+        write("answer.txt", answer)?,
+    );
     let limits = Limits::new().with_time_ms(CHECKER_TIME_MS);
     match run_executable(checker, &[&input, &output, &answer], "", limits)? {
         RunResult::Ok { .. } => Ok(true),
         RunResult::ExitCode(1 | 2) => Ok(false),
-        ending => Err(Error::CheckerFailed { details: format!("{ending:?}") }),
+        ending => Err(Error::CheckerFailed {
+            details: format!("{ending:?}"),
+        }),
     }
 }
 
 pub fn checked<F: FnOnce(&str) -> Result<bool>>(result: RunResult, accepted: F) -> Result<RunResult<bool>> {
     Ok(match result {
-        RunResult::Ok { time_ms, memory_kb, output } => RunResult::Ok {
+        RunResult::Ok {
+            time_ms,
+            memory_kb,
+            output,
+        } => RunResult::Ok {
             time_ms,
             memory_kb,
             output: accepted(&output)?,

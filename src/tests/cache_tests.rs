@@ -54,7 +54,10 @@ fn every_kind_of_result_survives_the_file() {
     let reader = ResultCache::new(path);
     for (i, result) in every_kind().iter().enumerate() {
         for (j, &limits) in limits.iter().enumerate() {
-            assert_eq!(reader.get(&Key::new(i as u64, &j.to_string(), limits), 0), Some(result.clone()));
+            assert_eq!(
+                reader.get(&Key::new(i as u64, &j.to_string(), limits), 0),
+                Some(result.clone())
+            );
         }
     }
 }
@@ -108,7 +111,10 @@ fn damaged_lines_are_ignored() {
 #[test]
 fn missing_file_is_an_empty_cache() {
     let dir = TempDir::new().unwrap();
-    assert_eq!(ResultCache::new(dir.path().join("missing")).get::<String>(&Key::new(1, "", Limits::new()), 0), None);
+    assert_eq!(
+        ResultCache::new(dir.path().join("missing")).get::<String>(&Key::new(1, "", Limits::new()), 0),
+        None
+    );
 }
 
 #[test]
@@ -122,7 +128,13 @@ fn the_better_result_is_kept() {
         memory_kb: 1,
         output: "1".to_owned(),
     };
-    for result in [RunResult::TimedOut, ok("1"), RunResult::ExitCode(1), fast.clone(), ok("1")] {
+    for result in [
+        RunResult::TimedOut,
+        ok("1"),
+        RunResult::ExitCode(1),
+        fast.clone(),
+        ok("1"),
+    ] {
         cache.insert(key, &result, 0);
     }
     assert_eq!(cache.get(&key, 0), Some(fast.clone()));
@@ -170,7 +182,10 @@ fn every_checked_result_survives_the_file() {
     }
     let reader = ResultCache::new(path);
     for (i, &result) in every_checked_result().iter().enumerate() {
-        assert_eq!(reader.get(&Key::checked(i as u64, "in", 42, Limits::new()), 0), Some(result));
+        assert_eq!(
+            reader.get(&Key::checked(i as u64, "in", 42, Limits::new()), 0),
+            Some(result)
+        );
         assert_eq!(reader.get::<bool>(&Key::new(i as u64, "in", Limits::new()), 0), None);
     }
 }
@@ -188,7 +203,11 @@ fn a_rejected_run_does_not_replace_an_accepted_one() {
     let dir = TempDir::new().unwrap();
     let key = Key::checked(1, "in", 2, Limits::new());
     let cache = ResultCache::new(dir.path().join("results.cache"));
-    let run = |time_ms, output| RunResult::Ok { time_ms, memory_kb: 1, output };
+    let run = |time_ms, output| RunResult::Ok {
+        time_ms,
+        memory_kb: 1,
+        output,
+    };
     cache.insert(key, &run(5, false), 0);
     cache.insert(key, &run(9, true), 0);
     cache.insert(key, &run(1, false), 0);
@@ -233,7 +252,10 @@ fn retain_programs_leaves_a_file_with_nothing_to_drop_alone() {
 fn retain_programs_creates_no_file() {
     let dir = TempDir::new().unwrap();
     ResultCache::new(dir.path().join("results.cache")).retain_programs(|_| false);
-    assert_eq!(crate::tests::common::files_in(dir.path()), Vec::<std::path::PathBuf>::new());
+    assert_eq!(
+        crate::tests::common::files_in(dir.path()),
+        Vec::<std::path::PathBuf>::new()
+    );
 }
 
 #[test]
@@ -261,7 +283,10 @@ fn results_near_the_limit_need_enough_retries() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("results.cache");
     let cache = ResultCache::new(path.clone());
-    let (near, far) = (Key::new(1, "in", Limits::new().with_time_ms(20)), Key::new(1, "in", Limits::new()));
+    let (near, far) = (
+        Key::new(1, "in", Limits::new().with_time_ms(20)),
+        Key::new(1, "in", Limits::new()),
+    );
     for key in [near, far] {
         cache.insert(key, &ok("1"), 1);
     }

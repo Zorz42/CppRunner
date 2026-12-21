@@ -44,8 +44,20 @@ fn only_successful_runs_are_checked() {
     assert!(matches!(checked(ok, |_| Err(Error::Cancelled)), Err(Error::Cancelled)));
     let unchecked = |_: &str| -> crate::Result<bool> { unreachable!("a failed run was checked") };
     assert_eq!(checked(RunResult::TimedOut, unchecked).unwrap(), RunResult::TimedOut);
-    assert_eq!(checked(RunResult::MemoryLimitExceeded, unchecked).unwrap(), RunResult::MemoryLimitExceeded);
-    assert_eq!(checked(RunResult::Signal(11), unchecked).unwrap(), RunResult::Signal(11));
-    assert_eq!(checked(RunResult::ExitCode(3), unchecked).unwrap(), RunResult::ExitCode(3));
-    assert_eq!(checked(RunResult::OutputLimitExceeded, unchecked).unwrap(), RunResult::OutputLimitExceeded);
+    assert_eq!(
+        checked(RunResult::MemoryLimitExceeded, unchecked).unwrap(),
+        RunResult::MemoryLimitExceeded
+    );
+    assert_eq!(
+        checked(RunResult::Signal(11), unchecked).unwrap(),
+        RunResult::Signal(11)
+    );
+    assert_eq!(
+        checked(RunResult::ExitCode(3), unchecked).unwrap(),
+        RunResult::ExitCode(3)
+    );
+    assert_eq!(
+        checked(RunResult::OutputLimitExceeded, unchecked).unwrap(),
+        RunResult::OutputLimitExceeded
+    );
 }

@@ -65,7 +65,9 @@ pub fn find_compiler(from_env: Option<&OsStr>) -> Result<PathBuf> {
 
 fn has_static_libraries(compiler: &Path) -> bool {
     ["libstdc++.a", "libc.a"].iter().all(|library| {
-        let found = Command::new(compiler).arg(format!("-print-file-name={library}")).output();
+        let found = Command::new(compiler)
+            .arg(format!("-print-file-name={library}"))
+            .output();
         found.is_ok_and(|output| Path::new(String::from_utf8_lossy(&output.stdout).trim()).is_absolute())
     })
 }
@@ -75,7 +77,11 @@ fn has_static_libraries(compiler: &Path) -> bool {
 pub fn install(scratch: &Path, destination: &Path) -> Result<()> {
     std::fs::rename(scratch, destination).or_else(|err| {
         let _ = std::fs::remove_file(scratch);
-        if destination.exists() { Ok(()) } else { Err(Error::io(destination)(err)) }
+        if destination.exists() {
+            Ok(())
+        } else {
+            Err(Error::io(destination)(err))
+        }
     })
 }
 
@@ -114,7 +120,12 @@ impl Compiler {
     }
 
     pub fn new(path: PathBuf) -> Self {
-        let version = Command::new(&path).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().map(|output| output.stdout);
+        let version = Command::new(&path)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .map(|output| output.stdout);
         debug!("Using the C++ compiler {}", path.display());
         Self {
             path,
@@ -156,7 +167,10 @@ impl Compiler {
             command.env("TMPDIR", folder).env("TMP", folder).env("TEMP", folder);
         }
 
-        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         sys::limit(&mut command, limits);
         debug!("Running command: {command:?}");
         let mut process = sys::spawn(&mut command).map_err(Error::io(&self.path))?;
@@ -169,14 +183,25 @@ impl Compiler {
             let stderr = scope.spawn(move || read_diagnostics(stderr, limits.output_bytes));
             let usage = sys::wait(&mut process, limits, deadline).inspect_err(|_| drop(process.kill()));
             ended.store(true, Ordering::Release);
-            (usage, stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default())
+            (
+                usage,
+                stdout.join().unwrap_or_default(),
+                stderr.join().unwrap_or_default(),
+            )
         });
         let usage = usage.map_err(Error::io(&self.path))?;
 
-        let over_limit = if usage.failure == Some(RunResult::TimedOut) || usage.cpu_time_ms > limits.effective_time_ms() {
-            Some(format!("Compiling was stopped: it took longer than the limit of {} ms.", limits.time_ms))
+        let over_limit = if usage.failure == Some(RunResult::TimedOut) || usage.cpu_time_ms > limits.effective_time_ms()
+        {
+            Some(format!(
+                "Compiling was stopped: it took longer than the limit of {} ms.",
+                limits.time_ms
+            ))
         } else if let Some(limit_kb) = limits.memory_kb.filter(|&limit_kb| usage.peak_memory_kb > limit_kb) {
-            Some(format!("Compiling used {} kB of memory, over the limit of {limit_kb} kB.", usage.peak_memory_kb))
+            Some(format!(
+                "Compiling used {} kB of memory, over the limit of {limit_kb} kB.",
+                usage.peak_memory_kb
+            ))
         } else {
             None
         };
@@ -191,7 +216,12 @@ impl Compiler {
     }
 
     pub fn program_hash(&self, source_code: &str) -> u64 {
-        stable_hash(&[source_code.as_bytes(), self.path.as_os_str().as_encoded_bytes(), &self.version, env!("CARGO_PKG_VERSION").as_bytes()])
+        stable_hash(&[
+            source_code.as_bytes(),
+            self.path.as_os_str().as_encoded_bytes(),
+            &self.version,
+            env!("CARGO_PKG_VERSION").as_bytes(),
+        ])
     }
 
     /// Compiles in a private scratch folder and renames the results into place, so that threads and
@@ -203,7 +233,10 @@ impl Compiler {
         let executable = Self::executable_path(&source);
         if !executable.exists() {
             trace!("Compiling: {}", executable.display());
-            let scratch = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir_in(build_folder).map_err(Error::io(build_folder))?;
+            let scratch = tempfile::Builder::new()
+                .prefix(SCRATCH_PREFIX)
+                .tempdir_in(build_folder)
+                .map_err(Error::io(build_folder))?;
             let scratch_source = scratch.path().join(source_name(hash));
             std::fs::write(&scratch_source, source_code).map_err(Error::io(&scratch_source))?;
             let scratch_executable = Self::executable_path(&scratch_source);

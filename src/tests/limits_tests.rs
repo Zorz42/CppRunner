@@ -19,7 +19,10 @@ fn zero_time_counts_as_one_millisecond() {
 #[test]
 fn memory_cap_is_far_above_the_limit() {
     assert_eq!(Limits::new().memory_cap_bytes(), None);
-    assert_eq!(Limits::new().with_memory_mb(64).memory_cap_bytes(), Some((128 << 20) + (1 << 30)));
+    assert_eq!(
+        Limits::new().with_memory_mb(64).memory_cap_bytes(),
+        Some((128 << 20) + (1 << 30))
+    );
 }
 
 #[test]
