@@ -1,6 +1,6 @@
 [package]
 name = "cpprunner"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Compile and run C++ programs from Rust: cached builds, CPU time, memory and output limits, and parallel runs."
 rust-version = "1.88"
@@ -27,7 +27,7 @@ serde = { version = "1.0.230", default-features = false, features = ["std", "der
 serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = { version = "0.2.191", default-features = false }
+libc = { version = "0.2.192", default-features = false }
 nix = { version = "0.32", default-features = false, features = ["fs", "poll", "process", "resource", "signal", "time"] }
 
 [target.'cfg(windows)'.dependencies]
