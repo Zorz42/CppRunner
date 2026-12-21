@@ -2,7 +2,6 @@
 //! program is forked from this process, so that is this process's memory, not the program's.
 
 use std::fs::read_to_string;
-use std::path::Path;
 
 /// What `wait4` reports is the program's own peak if it is over this process's by more than this,
 /// as the kernel counts memory only roughly.
@@ -30,28 +29,6 @@ pub fn own_peak_kb() -> Option<u64> {
         return None;
     }
     high_water_kb(&read_to_string("/proc/self/status").ok()?)
-}
-
-/// The highest peak so far of a program and the processes it started, as `wait4` also takes the
-/// highest of them. A compiler does its work in such processes.
-pub fn sample_kb(pid: u32) -> Option<u64> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let mut peak = None;
-    let mut pending = vec![pid.to_string()];
-    while let Some(pid) = pending.pop() {
-        let process = Path::new("/proc").join(&pid);
-        peak = peak.max(
-            read_to_string(process.join("status"))
-                .ok()
-                .and_then(|status| high_water_kb(&status)),
-        );
-        if let Ok(children) = read_to_string(process.join("task").join(&pid).join("children")) {
-            pending.extend(children.split_whitespace().map(str::to_owned));
-        }
-    }
-    peak
 }
 
 /// The program's peak: what `wait4` `reported` if that cannot be this process's memory, and the

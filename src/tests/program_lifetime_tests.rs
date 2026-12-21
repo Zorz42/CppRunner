@@ -1,5 +1,5 @@
 use crate::compiler::{Compiler, canonicalize, is_program_source};
-use crate::runner::{MARK_INTERVAL, Programs, UNUSED_FILE_LIFETIME};
+use crate::programs::{MARK_INTERVAL, Programs, UNUSED_FILE_LIFETIME};
 use crate::tests::common::{ECHO, HELLO_WORLD, logging_echo, precompile, run_on, runs_logged};
 use crate::{Limits, RunResult, Runner};
 use std::path::{Path, PathBuf};
@@ -251,7 +251,8 @@ fn is_marked_again_after(mark_interval: Duration) -> bool {
     let dir = TempDir::new().unwrap();
     let compiler = Compiler::detect().unwrap();
     let hash = compiler.program_hash(OTHER);
-    let programs = Programs::new(compiler, canonicalize(dir.path()).unwrap(), mark_interval);
+    let mut programs = Programs::new(compiler, canonicalize(dir.path()).unwrap());
+    programs.mark_interval = mark_interval;
     let (program, _new) = programs.program(hash, OTHER);
     programs.executable(&program).unwrap();
     let source = source_of(dir.path(), OTHER);

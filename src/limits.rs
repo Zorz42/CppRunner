@@ -67,6 +67,10 @@ impl Limits {
         self.effective_time_ms().div_ceil(1000)
     }
 
+    pub(crate) fn is_over_memory(self, peak_kb: u64) -> bool {
+        self.memory_kb.is_some_and(|limit_kb| peak_kb > limit_kb)
+    }
+
     /// Only stops runaway programs; the measured peak is what is compared with the limit.
     pub(crate) fn memory_cap_bytes(self) -> Option<u64> {
         self.memory_kb

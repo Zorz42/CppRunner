@@ -1,6 +1,6 @@
-use crate::compiler::SCRATCH_PREFIX;
 use crate::exec::run_executable;
 use crate::hash::stable_hash;
+use crate::scratch::scratch_folder;
 use crate::{Error, Limits, Result, RunResult};
 use std::path::Path;
 
@@ -44,10 +44,7 @@ pub fn accepts(checker: Option<&Path>, build_folder: &Path, input: &str, answer:
     let Some(checker) = checker else {
         return Ok(tokens_match(output, answer));
     };
-    let scratch = tempfile::Builder::new()
-        .prefix(SCRATCH_PREFIX)
-        .tempdir_in(build_folder)
-        .map_err(Error::io(build_folder))?;
+    let scratch = scratch_folder(build_folder)?;
     let write = |name: &str, contents: &str| {
         let path = scratch.path().join(name);
         std::fs::write(&path, contents).map_err(Error::io(&path)).map(|()| path)
@@ -58,7 +55,7 @@ pub fn accepts(checker: Option<&Path>, build_folder: &Path, input: &str, answer:
         write("answer.txt", answer)?,
     );
     let limits = Limits::new().with_time_ms(CHECKER_TIME_MS);
-    match run_executable(checker, &[&input, &output, &answer], "", limits)? {
+    match run_executable(checker, &[&input, &output, &answer], scratch.path(), "", limits)? {
         RunResult::Ok { .. } => Ok(true),
         RunResult::ExitCode(1 | 2) => Ok(false),
         ending => Err(Error::CheckerFailed {

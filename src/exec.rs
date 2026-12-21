@@ -24,11 +24,19 @@ pub fn read_output<R: Read>(stdout: R, max_bytes: u64) -> std::io::Result<Option
     Ok((output.len() as u64 <= max_bytes).then_some(output))
 }
 
-/// Runs an already compiled executable under `limits` with `input` on stdin; its stderr is discarded.
-pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Limits) -> Result<RunResult> {
+/// Runs an already compiled executable in `folder` under `limits` with `input` on stdin; its stderr is
+/// discarded.
+pub fn run_executable(
+    executable: &Path,
+    args: &[&Path],
+    folder: &Path,
+    input: &str,
+    limits: Limits,
+) -> Result<RunResult> {
     let mut command = Command::new(executable);
     command
         .args(args)
+        .current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -86,7 +94,7 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
     };
 
     let time_ms = usage.cpu_time_ms;
-    let over_memory_limit = limits.memory_kb.is_some_and(|limit| usage.peak_memory_kb > limit);
+    let over_memory_limit = limits.is_over_memory(usage.peak_memory_kb);
 
     // Over the time limit, how the program ended does not matter: killed by the hard CPU limit or
     // not, it ran too long.

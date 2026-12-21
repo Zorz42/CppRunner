@@ -1,4 +1,5 @@
 use crate::hash::stable_hash;
+use crate::lock::lock;
 use crate::result::{Output, improves_on, near_the_limit};
 use crate::{Limits, RunResult};
 use log::warn;
@@ -114,7 +115,7 @@ impl ResultCache {
 
     /// The result of `key`, unless it is near the time limit and was given fewer than `retries`.
     pub fn get<T: Output>(&self, key: &Key, retries: usize) -> Option<RunResult<T>> {
-        let entries = self.entries().lock().ok()?;
+        let entries = lock(self.entries());
         let measured = entries.get(key)?;
         if measured.retries < retries && measured.entry.near_the_limit(key.limits.effective_time_ms()) {
             return None;
@@ -125,7 +126,7 @@ impl ResultCache {
     /// Writes while holding the lock, so that lines from this process never interleave.
     pub fn insert<T: Output>(&self, key: Key, result: &RunResult<T>, retries: usize) {
         let Some(entry) = T::entry(result) else { return };
-        let Ok(mut entries) = self.entries().lock() else { return };
+        let mut entries = lock(self.entries());
         let Some(measured) = keep_better(&mut entries, key, Measured { entry, retries }) else {
             return;
         };
@@ -159,7 +160,7 @@ impl ResultCache {
     /// rename, so readers never see half of it, but results other processes append meanwhile are
     /// lost, which only costs running them again.
     pub fn retain_programs<F: FnMut(u64) -> bool>(&self, mut keep: F) {
-        let mut entries = self.entries.get().and_then(|entries| entries.lock().ok());
+        let mut entries = self.entries.get().map(lock);
         let bytes = match std::fs::read(&self.path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,

@@ -1,4 +1,5 @@
 use crate::exec::{poll_interval, read_output};
+use std::path::Path;
 use std::time::Duration;
 
 #[test]
@@ -20,8 +21,9 @@ fn read_output_stops_past_the_limit() {
 #[test]
 fn missing_executable_is_an_error() {
     let result = crate::exec::run_executable(
-        std::path::Path::new("/no/such/executable"),
+        Path::new("/no/such/executable"),
         &[],
+        Path::new("."),
         "",
         crate::Limits::default(),
     );
@@ -32,6 +34,6 @@ fn missing_executable_is_an_error() {
 fn non_executable_file_is_an_error() {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), "not a program").unwrap();
-    let result = crate::exec::run_executable(file.path(), &[], "", crate::Limits::default());
+    let result = crate::exec::run_executable(file.path(), &[], Path::new("."), "", crate::Limits::default());
     assert!(matches!(result, Err(crate::Error::RunFailed { .. })), "{result:?}");
 }

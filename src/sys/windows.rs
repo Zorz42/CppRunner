@@ -115,10 +115,11 @@ fn cpu_time_ms(process: HANDLE) -> u64 {
     }
 }
 
+/// Waits for the program to end, or stops it once it is over a limit, whichever it passes first.
 pub fn wait(program: &mut Child, limits: Limits, deadline: Option<Instant>) -> io::Result<Usage> {
     let process = program.as_raw_handle();
     let job = Job::new(process, limits);
-    let cpu_limit_ms = limits.cpu_seconds().saturating_mul(1000);
+    let peak_memory_kb = || job.as_ref().map_or(0, Job::peak_memory_kb);
     let start = Instant::now();
     let failure = loop {
         if let Some(status) = program.try_wait()? {
@@ -127,16 +128,24 @@ pub fn wait(program: &mut Child, limits: Limits, deadline: Option<Instant>) -> i
                 code => Some(RunResult::ExitCode(code.unwrap_or(-1))),
             };
         }
-        if cpu_time_ms(process) > cpu_limit_ms || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        let blocked = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        let over = if blocked || cpu_time_ms(process) > limits.effective_time_ms() {
+            Some(RunResult::TimedOut)
+        } else {
+            limits
+                .is_over_memory(peak_memory_kb())
+                .then_some(RunResult::MemoryLimitExceeded)
+        };
+        if over.is_some() {
             let _ = program.kill();
             program.wait()?;
-            break Some(RunResult::TimedOut);
+            break over;
         }
         std::thread::sleep(poll_interval(start.elapsed()));
     };
     Ok(Usage {
         failure,
         cpu_time_ms: cpu_time_ms(process),
-        peak_memory_kb: job.as_ref().map_or(0, Job::peak_memory_kb),
+        peak_memory_kb: peak_memory_kb(),
     })
 }

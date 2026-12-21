@@ -5,6 +5,8 @@ use std::sync::Mutex;
 #[cfg(unix)]
 pub mod memory;
 #[cfg(unix)]
+pub mod sample;
+#[cfg(unix)]
 mod unix;
 #[cfg(unix)]
 pub use unix::{is_out_of_memory, limit, until_ended, wait};

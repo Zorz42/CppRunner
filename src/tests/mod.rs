@@ -10,6 +10,9 @@ mod hash_tests;
 mod layout_tests;
 mod limits_tests;
 mod program_lifetime_tests;
+#[cfg(unix)]
+mod programs_tests;
+mod queue_tests;
 mod runner_tests;
 #[cfg(unix)]
 mod sys_tests;

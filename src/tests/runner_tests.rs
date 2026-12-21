@@ -5,12 +5,6 @@ use crate::tests::common::{
 };
 use crate::tests::compiler_tests::macro_bomb;
 use crate::{Error, Limits, RunHandle, RunResult, Runner};
-#[cfg(unix)]
-use crate::{
-    compiler::canonicalize,
-    runner::{MARK_INTERVAL, Programs},
-    tests::common::fake_compiler,
-};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -288,23 +282,30 @@ fn runs_go_in_parallel() {
     );
 }
 
-/// The compiler gives up unless another compile starts while it waits.
+/// Writes its input to a file, and reads it back once the others had time to do the same.
+const USES_A_FILE: &str =
+    "#include <chrono>\n#include <fstream>\n#include <iostream>\n#include <string>\n#include <thread>
+    int main() {
+        if (std::ifstream(\"file.txt\")) { std::cout << \"left behind\"; return 0; }
+        std::string s; std::cin >> s;
+        std::ofstream(\"file.txt\") << s;
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        std::ifstream(\"file.txt\") >> s; std::cout << s;
+    }";
+
 #[test]
-#[cfg(unix)]
-fn programs_compile_in_parallel() {
-    let (tools, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
-    let waits_for_another = "folder=$(dirname \"$0\")\n: > \"$folder/started-$$\"
-        for _ in $(seq 100); do if [ \"$(ls \"$folder\" | grep -c started-)\" -ge 2 ]; then : > \"$output\"; exit; fi; sleep 0.1; done
-        echo no other compile started >&2; exit 1";
-    let compiler = fake_compiler(tools.path(), waits_for_another);
-    let programs = &Programs::new(compiler, canonicalize(dir.path()).unwrap(), MARK_INTERVAL);
-    std::thread::scope(|scope| {
-        let compiles = [1, 2]
-            .map(|hash| scope.spawn(move || programs.executable(&programs.program(hash, &format!("// {hash}")).0)));
-        for compile in compiles {
-            compile.join().unwrap().unwrap();
-        }
-    });
+fn runs_have_their_files_to_themselves() {
+    let (dir, runner) = runner();
+    runner.set_workers(4);
+    runner.compile(USES_A_FILE).unwrap();
+    let handles: Vec<_> = (0..8)
+        .map(|i| runner.spawn(USES_A_FILE, i.to_string(), limits(1000)).unwrap())
+        .collect();
+    for (i, handle) in handles.into_iter().enumerate() {
+        assert_output(&handle.wait().unwrap(), &i.to_string());
+    }
+    let folders: Vec<_> = files_in(dir.path()).into_iter().filter(|path| path.is_dir()).collect();
+    assert_eq!(folders, Vec::<std::path::PathBuf>::new());
 }
 
 #[test]

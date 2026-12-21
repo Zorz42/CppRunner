@@ -1,5 +1,6 @@
 use crate::exec::{Usage, poll_interval};
 use crate::sys::memory;
+use crate::sys::sample::sample;
 use crate::{Limits, RunResult};
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, OFlag, fcntl};
@@ -27,7 +28,8 @@ pub fn limit(command: &mut Command, limits: Limits) {
     #[cfg(target_os = "linux")]
     let parent = nix::unistd::getpid();
 
-    let raise = |resource, cap: Option<u64>| {
+    // As high as `cap` and the hard limit allow.
+    let set_soft_limit = |resource, cap: Option<u64>| {
         if let Ok((soft, hard)) = getrlimit(resource) {
             let wanted = cap.map_or(hard, |cap| cap.min(hard));
             if soft != wanted {
@@ -47,8 +49,8 @@ pub fn limit(command: &mut Command, limits: Limits) {
                 }
             }
             let _ = setrlimit(Resource::RLIMIT_CPU, cpu_seconds, cpu_seconds + 5);
-            raise(Resource::RLIMIT_STACK, None);
-            raise(Resource::RLIMIT_AS, memory_cap);
+            set_soft_limit(Resource::RLIMIT_STACK, None);
+            set_soft_limit(Resource::RLIMIT_AS, memory_cap);
             Ok(())
         });
     }
@@ -110,32 +112,36 @@ impl<P: AsFd + Write> Write for UntilEnded<'_, P> {
     }
 }
 
+/// Waits for the program to end, or stops it once it is over a limit, whichever it passes first.
+///
 /// The program runs in its own process group, which is killed once the program ends, so that
 /// processes it started do not outlive it. One that left the group does; see [`until_ended`].
 #[allow(clippy::needless_pass_by_ref_mut, reason = "the Windows version needs it")]
-pub fn wait(program: &mut Child, _limits: Limits, deadline: Option<Instant>) -> io::Result<Usage> {
+pub fn wait(program: &mut Child, limits: Limits, deadline: Option<Instant>) -> io::Result<Usage> {
     let pid = program.id() as libc::pid_t;
     let start = Instant::now();
-    let mut timed_out = false;
     let mut sampled_kb = None;
-    loop {
-        sampled_kb = sampled_kb.max(memory::sample_kb(program.id()));
+    let stopped = loop {
+        let used = sample(program.id());
+        sampled_kb = sampled_kb.max(used.memory_kb);
         if has_ended(pid)? {
-            break;
+            break None;
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            timed_out = true;
-            break;
+        let blocked = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if blocked || used.cpu_time_ms > limits.effective_time_ms() {
+            break Some(RunResult::TimedOut);
+        }
+        if limits.is_over_memory(sampled_kb.unwrap_or(0)) {
+            break Some(RunResult::MemoryLimitExceeded);
         }
         std::thread::sleep(poll_interval(start.elapsed()));
-    }
+    };
     // Until it is reaped, the program's pid, which names its group, cannot be reused.
     let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
     let mut usage = wait4(pid)?;
-    usage.peak_memory_kb = memory::peak_kb(usage.peak_memory_kb, sampled_kb, memory::own_peak_kb());
-    if timed_out {
-        usage.failure = Some(RunResult::TimedOut);
-    }
+    let peak_kb = memory::peak_kb(usage.peak_memory_kb, sampled_kb, memory::own_peak_kb());
+    usage.peak_memory_kb = peak_kb.max(sampled_kb.unwrap_or(0));
+    usage.failure = stopped.or(usage.failure);
     Ok(usage)
 }
 
@@ -175,16 +181,16 @@ fn wait4(pid: libc::pid_t) -> io::Result<Usage> {
     let status = ExitStatus::from_raw(status);
     let failure = match (status.code(), status.signal()) {
         (Some(0), _) => None,
-        // SIGXCPU is the CPU limit; a SIGKILL from its hard limit is caught by measuring CPU time.
+        // SIGXCPU is the CPU limit, in whole seconds, for a program that was not stopped before; a SIGKILL from its hard limit is caught by measuring CPU time.
         (_, Some(signal)) if signal == Signal::SIGXCPU as i32 => Some(RunResult::TimedOut),
         (_, Some(signal)) => Some(RunResult::Signal(signal)),
         (code, None) => Some(RunResult::ExitCode(code.unwrap_or(-1))),
     };
-    let ms = |time: libc::timeval| time.tv_sec as u64 * 1000 + time.tv_usec as u64 / 1000;
+    let microseconds = |time: libc::timeval| time.tv_sec as u64 * 1_000_000 + time.tv_usec as u64;
     let peak_memory = usage.ru_maxrss as u64;
     Ok(Usage {
         failure,
-        cpu_time_ms: ms(usage.ru_utime) + ms(usage.ru_stime),
+        cpu_time_ms: (microseconds(usage.ru_utime) + microseconds(usage.ru_stime)) / 1000,
         // ru_maxrss is in bytes on macOS and in kilobytes elsewhere.
         peak_memory_kb: if cfg!(target_os = "macos") {
             peak_memory / 1024

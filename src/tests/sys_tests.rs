@@ -1,4 +1,5 @@
-use crate::sys::memory::{high_water_kb, own_peak_kb, peak_kb, sample_kb};
+use crate::sys::memory::{high_water_kb, own_peak_kb, peak_kb};
+use crate::sys::sample::sample;
 use crate::sys::until_ended;
 use std::io::{Read, Write};
 use std::sync::atomic::AtomicBool;
@@ -52,12 +53,14 @@ fn the_peak_is_read_from_the_status() {
 }
 
 #[test]
-fn processes_are_sampled_on_linux_only() {
-    assert_eq!(own_peak_kb().is_some_and(|peak| peak > 0), cfg!(target_os = "linux"));
-    assert_eq!(
-        sample_kb(std::process::id()).is_some_and(|peak| peak > 0),
-        cfg!(target_os = "linux")
-    );
+fn a_running_process_is_sampled() {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_millis(100) {}
+    let used = sample(std::process::id());
+    assert!((20..60_000).contains(&used.cpu_time_ms), "{} ms", used.cpu_time_ms);
+    let memory_kb = used.memory_kb.unwrap();
+    assert!((500..4 << 20).contains(&memory_kb), "{memory_kb} kB");
+    assert_eq!(own_peak_kb().is_some(), cfg!(target_os = "linux"));
 }
 
 #[test]

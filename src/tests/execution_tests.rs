@@ -305,7 +305,6 @@ fn no_memory_limit_allows_large_allocations() {
 }
 
 #[test]
-#[cfg(not(target_os = "macos"))]
 fn runaway_memory_is_stopped() {
     let result = run_with(ALLOCATE, "8192", Limits::new().with_time_ms(5000).with_memory_mb(64));
     assert!(
@@ -318,12 +317,41 @@ fn runaway_memory_is_stopped() {
 }
 
 #[test]
-fn time_limit_beats_memory_limit() {
-    let source = "#include <vector>\nint main() { std::vector<char> v(200 << 20, 1); volatile char* p = v.data(); while (p[0]) {} }";
-    assert_eq!(
-        run_with(source, "", Limits::new().with_time_ms(500).with_memory_mb(64)),
-        RunResult::TimedOut
+fn the_limit_passed_first_counts() {
+    let limits = Limits::new().with_time_ms(500).with_memory_mb(64);
+    let allocate = "std::vector<char> v(200 << 20, 1); volatile char* p = v.data();";
+    let memory_first = format!("#include <vector>\nint main() {{ {allocate} while (p[0]) {{}} }}");
+    assert_eq!(run_with(&memory_first, "", limits), RunResult::MemoryLimitExceeded);
+
+    let busy = "while (cpu_ms() < 1000) {}";
+    let time_first = format!("{CPU_MS}\n#include <vector>\nint main() {{ {busy} {allocate} return p[0] - 1; }}");
+    assert_eq!(run_with(&time_first, "", limits), RunResult::TimedOut);
+}
+
+#[test]
+fn a_program_over_the_time_limit_is_stopped_at_once() {
+    let (_dir, runner) = crate::tests::common::runner();
+    let hang = "int main() { volatile bool forever = true; while (forever) {} }";
+    runner.compile(hang).unwrap();
+    let start = Instant::now();
+    let result = run_on(&runner, hang, "", Limits::new().with_time_ms(100)).unwrap();
+    assert_eq!(result, RunResult::TimedOut);
+    // The system's own limit is in whole seconds.
+    assert!(
+        start.elapsed() < Duration::from_millis(900),
+        "took {:?}",
+        start.elapsed()
     );
+}
+
+#[test]
+fn a_program_over_the_memory_limit_is_stopped_at_once() {
+    let source = "#include <chrono>\n#include <thread>\n#include <vector>
+        int main() { std::vector<char> v(200 << 20, 1); volatile char* p = v.data(); if (p[0]) std::this_thread::sleep_for(std::chrono::seconds(20)); }";
+    let limits = Limits::new().with_time_ms(20_000).with_memory_mb(64);
+    let start = Instant::now();
+    assert_eq!(run_with(source, "", limits), RunResult::MemoryLimitExceeded);
+    assert!(start.elapsed() < Duration::from_secs(15), "took {:?}", start.elapsed());
 }
 
 #[test]

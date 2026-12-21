@@ -1,4 +1,5 @@
 use crate::hash::stable_hash;
+use crate::scratch::scratch_folder;
 use crate::{Error, Limits, Result, RunResult, sys};
 use log::{debug, trace};
 use std::ffi::OsStr;
@@ -12,7 +13,6 @@ use std::time::Instant;
 /// Names the C++ compiler to use, as a path or a program on `PATH`. If unset, the first of `g++`,
 /// `c++` and `clang++` found is used.
 pub const COMPILER_ENV_VAR: &str = "GCC_PATH";
-pub const SCRATCH_PREFIX: &str = ".scratch-";
 /// Starts the name of every program in the build folder. Unused ones are removed, so it has to be one
 /// nobody gives a file of their own.
 const PROGRAM_PREFIX: &str = "cpprunner-";
@@ -233,10 +233,7 @@ impl Compiler {
         let executable = Self::executable_path(&source);
         if !executable.exists() {
             trace!("Compiling: {}", executable.display());
-            let scratch = tempfile::Builder::new()
-                .prefix(SCRATCH_PREFIX)
-                .tempdir_in(build_folder)
-                .map_err(Error::io(build_folder))?;
+            let scratch = scratch_folder(build_folder)?;
             let scratch_source = scratch.path().join(source_name(hash));
             std::fs::write(&scratch_source, source_code).map_err(Error::io(&scratch_source))?;
             let scratch_executable = Self::executable_path(&scratch_source);
