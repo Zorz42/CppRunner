@@ -2,6 +2,12 @@ use crate::cache::MAX_CACHED_OUTPUT_BYTES;
 use crate::tests::common::{ECHO, HELLO_WORLD, assert_output, binaries_in, files_in, limits, logging_echo, precompile, run_on, runner, runs_logged};
 use crate::tests::compiler_tests::macro_bomb;
 use crate::{Error, Limits, RunHandle, RunResult, Runner};
+#[cfg(unix)]
+use crate::{
+    compiler::canonicalize,
+    runner::{MARK_INTERVAL, Programs},
+    tests::common::fake_compiler,
+};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
@@ -225,6 +231,24 @@ fn runs_go_in_parallel() {
         assert!(matches!(handle.wait().unwrap(), RunResult::Ok { .. }));
     }
     assert!(start.elapsed() < Duration::from_millis(1000), "took {:?}", start.elapsed());
+}
+
+/// The compiler gives up unless another compile starts while it waits.
+#[test]
+#[cfg(unix)]
+fn programs_compile_in_parallel() {
+    let (tools, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let waits_for_another = "folder=$(dirname \"$0\")\n: > \"$folder/started-$$\"
+        for _ in $(seq 100); do if [ \"$(ls \"$folder\" | grep -c started-)\" -ge 2 ]; then : > \"$output\"; exit; fi; sleep 0.1; done
+        echo no other compile started >&2; exit 1";
+    let compiler = fake_compiler(tools.path(), waits_for_another);
+    let programs = &Programs::new(compiler, canonicalize(dir.path()).unwrap(), MARK_INTERVAL);
+    std::thread::scope(|scope| {
+        let compiles = [1, 2].map(|hash| scope.spawn(move || programs.executable(&programs.program(hash, &format!("// {hash}")).0)));
+        for compile in compiles {
+            compile.join().unwrap().unwrap();
+        }
+    });
 }
 
 #[test]

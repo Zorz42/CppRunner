@@ -5,6 +5,7 @@ use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command};
 use std::sync::Once;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode};
@@ -24,6 +25,11 @@ pub fn limit(command: &mut Command, _limits: Limits) {
 
 pub const fn is_out_of_memory(_err: &io::Error) -> bool {
     false
+}
+
+/// A program's pipes end with it, as its job takes every process it started with it.
+pub const fn until_ended<P>(pipe: P, _ended: &AtomicBool) -> P {
+    pipe
 }
 
 struct Job(HANDLE);

@@ -41,7 +41,8 @@ match runner.spawn(sum, "1 2", limits)?.wait()? {
   build folder; of two results of the same run, the better is kept. Results of removed programs
   are dropped from it when a runner is dropped. `set_result_cache(false)` turns caching off.
 - `set_timing_retries(n)` measures a run `n` more times when it timed out or used over half its time
-  limit, and keeps the best measurement.
+  limit, and keeps the best measurement. A cached result that near its limit is measured again if it
+  was given fewer retries.
 - Programs get a large stack for deep recursion: 512 MiB on Windows and macOS, and the system's
   maximum on Linux. On macOS memory is not capped while running, so a program over its
   limit is only reported as `MemoryLimitExceeded` once it finishes.

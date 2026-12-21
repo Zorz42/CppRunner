@@ -247,6 +247,24 @@ fn a_forked_child_does_not_hold_up_the_run() {
 
 #[test]
 #[cfg(unix)]
+fn a_child_in_its_own_session_does_not_hold_up_the_run() {
+    let source = "#include <iostream>\n#include <unistd.h>
+        int main() { if (fork() == 0) { setsid(); sleep(20); return 0; } sleep(1); std::cout << \"parent\" << std::flush; }";
+    let unread_input = "x".repeat(1 << 20);
+    let result = run_within(Duration::from_secs(15), "a run whose child left its group", move || run_with(source, &unread_input, Limits::new()));
+    assert_output(&result, "parent");
+}
+
+#[test]
+fn the_memory_of_this_process_does_not_count() {
+    let held = std::hint::black_box(vec![1_u8; 300 << 20]);
+    let result = run_with(HELLO_WORLD, "", Limits::new().with_memory_mb(64));
+    assert_output(&result, "Hello, World!");
+    drop(held);
+}
+
+#[test]
+#[cfg(unix)]
 fn a_program_killed_at_once_did_not_time_out() {
     let source = "#include <csignal>\nint main() { raise(SIGKILL); }";
     assert_eq!(run_with(source, "", Limits::new()), RunResult::Signal(9));

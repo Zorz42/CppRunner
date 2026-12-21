@@ -86,6 +86,18 @@ pub fn runs_logged(log: &Path) -> Vec<String> {
     std::fs::read_to_string(log).unwrap_or_default().lines().map(str::to_owned).collect()
 }
 
+/// A script to use as the compiler. `$output` is where the executable is to go. It only runs for real
+/// compiles, not when asked for its version or its libraries.
+#[cfg(unix)]
+pub fn fake_compiler(folder: &Path, script: &str) -> Compiler {
+    use std::os::unix::fs::PermissionsExt;
+    let path = folder.join("fake-g++");
+    let script = format!("#!/bin/sh\ncase \"$*\" in --version | -print-file-name=*) exit ;; esac\nfor output; do :; done\n{script}\n");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Compiler::new(path)
+}
+
 /// Compiles `source_code` into `build_folder` before a runner first uses it, so that compiling does
 /// not count towards a test's timing.
 pub fn precompile(build_folder: &Path, source_code: &str) {

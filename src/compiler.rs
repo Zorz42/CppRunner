@@ -6,12 +6,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 /// Names the C++ compiler to use, as a path or a program on `PATH`. If unset, the first of `g++`,
 /// `c++` and `clang++` found is used.
 pub const COMPILER_ENV_VAR: &str = "GCC_PATH";
 pub const SCRATCH_PREFIX: &str = ".scratch-";
+/// Starts the name of every program in the build folder. Unused ones are removed, so it has to be one
+/// nobody gives a file of their own.
+const PROGRAM_PREFIX: &str = "cpprunner-";
 
 pub fn canonicalize(path: &Path) -> Result<PathBuf> {
     dunce::canonicalize(path).map_err(Error::io(path))
@@ -75,16 +79,17 @@ pub fn install(scratch: &Path, destination: &Path) -> Result<()> {
     })
 }
 
-pub fn is_program_source(path: &Path) -> bool {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    name.strip_prefix('p')
-        .and_then(|name| name.strip_suffix(".cpp"))
-        .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|byte| byte.is_ascii_digit()))
+fn source_name(hash: u64) -> String {
+    format!("{PROGRAM_PREFIX}{hash:016x}.cpp")
 }
 
-pub struct CompiledProgram {
-    pub source: PathBuf,
-    pub executable: PathBuf,
+/// Whether [`source_name`] gives this name for some hash.
+pub fn is_program_source(path: &Path) -> bool {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.strip_prefix(PROGRAM_PREFIX)
+        .and_then(|name| name.strip_suffix(".cpp"))
+        .and_then(|hash| u64::from_str_radix(hash, 16).ok())
+        .is_some_and(|hash| name == source_name(hash))
 }
 
 /// At most `max_bytes` of a compiler's output; a compiler writing more is stopped by the closed pipe.
@@ -120,7 +125,7 @@ impl Compiler {
 
     /// Where the source of the program with this [`program_hash`](Self::program_hash) is kept.
     pub fn source_path(build_folder: &Path, hash: u64) -> PathBuf {
-        build_folder.join(format!("p{hash}.cpp"))
+        build_folder.join(source_name(hash))
     }
 
     pub fn executable_path(source: &Path) -> PathBuf {
@@ -154,13 +159,16 @@ impl Compiler {
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         sys::limit(&mut command, limits);
         debug!("Running command: {command:?}");
-        let mut process = command.spawn().map_err(Error::io(&self.path))?;
+        let mut process = sys::spawn(&mut command).map_err(Error::io(&self.path))?;
         let deadline = Instant::now().checked_add(limits.wall_clock());
-        let (stdout, stderr) = (process.stdout.take(), process.stderr.take());
+        let ended = &AtomicBool::new(false);
+        let stdout = process.stdout.take().map(|stdout| sys::until_ended(stdout, ended));
+        let stderr = process.stderr.take().map(|stderr| sys::until_ended(stderr, ended));
         let (usage, stdout, stderr) = std::thread::scope(|scope| {
             let stdout = scope.spawn(move || read_diagnostics(stdout, limits.output_bytes));
             let stderr = scope.spawn(move || read_diagnostics(stderr, limits.output_bytes));
             let usage = sys::wait(&mut process, limits, deadline).inspect_err(|_| drop(process.kill()));
+            ended.store(true, Ordering::Release);
             (usage, stdout.join().unwrap_or_default(), stderr.join().unwrap_or_default())
         });
         let usage = usage.map_err(Error::io(&self.path))?;
@@ -187,21 +195,23 @@ impl Compiler {
     }
 
     /// Compiles in a private scratch folder and renames the results into place, so that threads and
-    /// processes sharing the build folder never see half-written files.
-    pub fn compile_cached(&self, build_folder: &Path, source_code: &str, limits: Limits) -> Result<CompiledProgram> {
+    /// processes sharing the build folder never see half-written files. The source goes first, as an
+    /// executable without one would never be removed. Gives the path of the executable.
+    pub fn compile_cached(&self, build_folder: &Path, source_code: &str, limits: Limits) -> Result<PathBuf> {
         let hash = self.program_hash(source_code);
         let source = Self::source_path(build_folder, hash);
         let executable = Self::executable_path(&source);
         if !executable.exists() {
             trace!("Compiling: {}", executable.display());
             let scratch = tempfile::Builder::new().prefix(SCRATCH_PREFIX).tempdir_in(build_folder).map_err(Error::io(build_folder))?;
-            let scratch_source = scratch.path().join(format!("p{hash}.cpp"));
+            let scratch_source = scratch.path().join(source_name(hash));
             std::fs::write(&scratch_source, source_code).map_err(Error::io(&scratch_source))?;
             let scratch_executable = Self::executable_path(&scratch_source);
-            let compiled = self.compile(&scratch_source, &scratch_executable, limits).and_then(|()| install(&scratch_executable, &executable));
+            let compiled = self.compile(&scratch_source, &scratch_executable, limits);
             install(&scratch_source, &source)?;
             compiled?;
+            install(&scratch_executable, &executable)?;
         }
-        Ok(CompiledProgram { source, executable })
+        Ok(executable)
     }
 }

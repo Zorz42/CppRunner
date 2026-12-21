@@ -116,27 +116,39 @@ impl Shared {
 
 /// A program this runner compiled or is compiling. Whatever needs it first compiles it, and whatever
 /// needs it meanwhile waits for that.
-struct Program {
+pub struct Program {
     hash: u64,
     source_code: Box<str>,
     executable: Mutex<Option<Result<Arc<Path>>>>,
 }
 
-struct Programs {
+pub struct Programs {
     compiler: Compiler,
     compile_limits: Mutex<Limits>,
     build_folder: PathBuf,
     known: Mutex<HashMap<u64, Arc<Program>>>,
     marked: Mutex<HashMap<u64, Instant>>,
+    mark_interval: Duration,
 }
 
 impl Programs {
+    pub fn new(compiler: Compiler, build_folder: PathBuf, mark_interval: Duration) -> Self {
+        Self {
+            compiler,
+            compile_limits: Mutex::new(Runner::DEFAULT_COMPILE_LIMITS),
+            build_folder,
+            known: Mutex::new(HashMap::new()),
+            marked: Mutex::new(HashMap::new()),
+            mark_interval,
+        }
+    }
+
     fn hash(&self, source_code: &str) -> u64 {
         self.compiler.program_hash(source_code)
     }
 
     /// The program, and whether it is new to this runner.
-    fn program(&self, hash: u64, source_code: &str) -> (Arc<Program>, bool) {
+    pub fn program(&self, hash: u64, source_code: &str) -> (Arc<Program>, bool) {
         let mut known = lock(&self.known);
         if let Some(program) = known.get(&hash) {
             return (program.clone(), false);
@@ -153,15 +165,19 @@ impl Programs {
     /// Compiles the program unless it already is, or again if its executable is gone, as another
     /// runner removes it once it seems unused for a week. A failed compile is forgotten, so that
     /// the next spawn of the program tries again.
-    fn executable(&self, program: &Program) -> Result<Arc<Path>> {
+    pub fn executable(&self, program: &Program) -> Result<Arc<Path>> {
         let mut executable = lock(&program.executable);
         if executable.as_ref().is_none_or(|executable| executable.as_ref().is_ok_and(|path| !path.exists())) {
-            *executable = Some(self.compiler.compile_cached(&self.build_folder, &program.source_code, *lock(&self.compile_limits)).map(|compiled| {
-                self.mark_used(program.hash, &compiled.source);
-                compiled.executable.into()
-            }));
+            // Copied out first: a guard among the arguments would be held for the whole compile, and
+            // so let only one program compile at a time.
+            let limits = *lock(&self.compile_limits);
+            let compiled = self.compiler.compile_cached(&self.build_folder, &program.source_code, limits);
+            *executable = Some(compiled.map(Into::into));
         }
         let executable = executable.as_ref().unwrap_or_else(|| unreachable!("just compiled"));
+        if executable.is_ok() {
+            self.mark_used(program.hash);
+        }
         executable.as_ref().map(Arc::clone).map_err(|err| {
             let mut known = lock(&self.known);
             if known.get(&program.hash).is_some_and(|known| std::ptr::eq(Arc::as_ptr(known), program)) {
@@ -171,14 +187,14 @@ impl Programs {
         })
     }
 
-    /// Marks a program used, at most once per [`MARK_INTERVAL`].
-    fn mark_used(&self, hash: u64, source: &Path) {
+    /// Marks a program used, at most once per `mark_interval`.
+    fn mark_used(&self, hash: u64) {
         let now = Instant::now();
         let mut marked = lock(&self.marked);
-        if marked.get(&hash).is_none_or(|last| now.duration_since(*last) >= MARK_INTERVAL) {
+        if marked.get(&hash).is_none_or(|last| now.duration_since(*last) >= self.mark_interval) {
             marked.insert(hash, now);
             drop(marked);
-            mark_used(source);
+            mark_used(&Compiler::source_path(&self.build_folder, hash));
         }
     }
 }
@@ -274,13 +290,7 @@ impl Runner {
                 cache: ResultCache::new(build_folder.join(CACHE_FILE)),
             }),
             threads: Mutex::new(Vec::new()),
-            programs: Arc::new(Programs {
-                compiler,
-                compile_limits: Mutex::new(Self::DEFAULT_COMPILE_LIMITS),
-                build_folder,
-                known: Mutex::new(HashMap::new()),
-                marked: Mutex::new(HashMap::new()),
-            }),
+            programs: Arc::new(Programs::new(compiler, build_folder, MARK_INTERVAL)),
         })
     }
 
@@ -317,7 +327,8 @@ impl Runner {
     }
 
     /// How many more times a run is measured when it timed out or used over half its time limit, as
-    /// timing varies between runs. The best measurement counts and is cached. None by default.
+    /// timing varies between runs. The best measurement counts and is cached. A result cached after
+    /// fewer retries than this is measured again if it is that near the limit. None by default.
     pub fn set_timing_retries(&self, retries: usize) {
         self.timing_retries.store(retries, Ordering::Relaxed);
     }
@@ -399,15 +410,15 @@ impl Runner {
         Ok(program)
     }
 
-    /// The cached result of `key`, if caching is on. Using a cached result counts as using the
-    /// programs it came from.
+    /// The cached result of `key`, if caching is on and it was given enough retries. Using a cached
+    /// result counts as using the programs it came from.
     fn cached<T: Output>(&self, key: &Key, programs: &[u64]) -> Option<RunHandle<RunResult<T>>> {
         if !self.caching.load(Ordering::Relaxed) {
             return None;
         }
-        let cached = self.shared.cache.get(key)?;
+        let cached = self.shared.cache.get(key, self.timing_retries.load(Ordering::Relaxed))?;
         for &hash in programs {
-            self.programs.mark_used(hash, &Compiler::source_path(&self.programs.build_folder, hash));
+            self.programs.mark_used(hash);
         }
         Some(RunHandle::finished(cached))
     }
@@ -419,7 +430,7 @@ impl Runner {
         self.queue(move |cache| {
             let result = best_of(retries, limits, run)?;
             if caching {
-                cache.insert(key, &result);
+                cache.insert(key, &result, retries);
             }
             Ok(result)
         })

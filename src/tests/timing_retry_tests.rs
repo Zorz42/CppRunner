@@ -63,6 +63,18 @@ fn cached_results_are_not_measured_again() {
 }
 
 #[test]
+fn a_cached_time_out_is_measured_again_with_more_retries() {
+    let (dir, runner) = runner();
+    let log = dir.path().join("log");
+    let program = logging_busy_loop(&log);
+    for (retries, runs_so_far) in [(0, 1), (1, 3), (1, 3), (0, 3)] {
+        runner.set_timing_retries(retries);
+        assert_eq!(runs(&runner, &program, "5000", 100), RunResult::TimedOut);
+        assert_eq!(runs_logged(&log).len(), runs_so_far);
+    }
+}
+
+#[test]
 fn checked_runs_are_measured_again() {
     let (dir, runner) = runner();
     let log = dir.path().join("log");

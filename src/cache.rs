@@ -1,9 +1,9 @@
 use crate::hash::stable_hash;
-use crate::result::{Output, improves_on};
+use crate::result::{Output, improves_on, near_the_limit};
 use crate::{Limits, RunResult};
 use log::warn;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map};
 use std::fs::OpenOptions;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
@@ -52,21 +52,45 @@ impl Entry {
             _ => true,
         }
     }
+
+    fn near_the_limit(&self, time_ms: u64) -> bool {
+        match self {
+            Self::Run(result) => near_the_limit(result, time_ms),
+            Self::Checked(result) => near_the_limit(result, time_ms),
+        }
+    }
+}
+
+/// A result, and how many timing retries it was given.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Measured {
+    pub entry: Entry,
+    pub retries: usize,
 }
 
 /// Results of earlier runs, appended to a file in the build folder that several processes may share.
-/// Of two results for the same run, the better is kept.
+/// Of two results for the same run, the better is kept, with the most retries either was given.
 pub struct ResultCache {
     path: PathBuf,
-    entries: OnceLock<Mutex<HashMap<Key, Entry>>>,
+    entries: OnceLock<Mutex<HashMap<Key, Measured>>>,
 }
 
-fn keep_better(entries: &mut HashMap<Key, Entry>, key: Key, entry: Entry) -> bool {
-    if entries.get(&key).is_some_and(|old| !entry.improves_on(old)) {
-        return false;
+/// Adds a result to the entries, and gives what they now hold for `key` if that changed.
+fn keep_better(entries: &mut HashMap<Key, Measured>, key: Key, new: Measured) -> Option<&Measured> {
+    match entries.entry(key) {
+        hash_map::Entry::Vacant(vacant) => Some(vacant.insert(new)),
+        hash_map::Entry::Occupied(occupied) => {
+            let kept = occupied.into_mut();
+            let (better, retried_more) = (new.entry.improves_on(&kept.entry), new.retries > kept.retries);
+            if better {
+                kept.entry = new.entry;
+            }
+            if retried_more {
+                kept.retries = new.retries;
+            }
+            (better || retried_more).then_some(kept)
+        }
     }
-    entries.insert(key, entry);
-    true
 }
 
 impl ResultCache {
@@ -74,30 +98,34 @@ impl ResultCache {
         Self { path, entries: OnceLock::new() }
     }
 
-    fn entries(&self) -> &Mutex<HashMap<Key, Entry>> {
+    fn entries(&self) -> &Mutex<HashMap<Key, Measured>> {
         self.entries.get_or_init(|| {
-            let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+            let bytes = std::fs::read(&self.path).unwrap_or_default();
             let mut entries = HashMap::new();
-            for (key, entry) in text.lines().filter_map(parse_line) {
-                keep_better(&mut entries, key, entry);
+            for (key, measured) in lines(&bytes).filter_map(parse_line) {
+                keep_better(&mut entries, key, measured);
             }
             Mutex::new(entries)
         })
     }
 
-    pub fn get<T: Output>(&self, key: &Key) -> Option<RunResult<T>> {
-        T::from_entry(self.entries().lock().ok()?.get(key)?.clone())
+    /// The result of `key`, unless it is near the time limit and was given fewer than `retries`.
+    pub fn get<T: Output>(&self, key: &Key, retries: usize) -> Option<RunResult<T>> {
+        let entries = self.entries().lock().ok()?;
+        let measured = entries.get(key)?;
+        if measured.retries < retries && measured.entry.near_the_limit(key.limits.effective_time_ms()) {
+            return None;
+        }
+        T::from_entry(measured.entry.clone())
     }
 
     /// Writes while holding the lock, so that lines from this process never interleave.
-    pub fn insert<T: Output>(&self, key: Key, result: &RunResult<T>) {
+    pub fn insert<T: Output>(&self, key: Key, result: &RunResult<T>, retries: usize) {
         let Some(entry) = T::entry(result) else { return };
-        let Ok(mut line) = serde_json::to_string(&(key, &entry)) else { return };
-        line.push('\n');
         let Ok(mut entries) = self.entries().lock() else { return };
-        if !keep_better(&mut entries, key, entry) {
-            return;
-        }
+        let Some(measured) = keep_better(&mut entries, key, Measured { entry, retries }) else { return };
+        let Ok(mut line) = serde_json::to_string(&(key, measured)) else { return };
+        line.push('\n');
         if let Err(err) = self.append(&line) {
             warn!("Could not write to the result cache {}: {err}", self.path.display());
         }
@@ -121,17 +149,17 @@ impl ResultCache {
     /// lost, which only costs running them again.
     pub fn retain_programs<F: FnMut(u64) -> bool>(&self, mut keep: F) {
         let mut entries = self.entries.get().and_then(|entries| entries.lock().ok());
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
+        let bytes = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
             Err(err) => return warn!("Could not read the result cache {}: {err}", self.path.display()),
         };
-        let kept: String = text
-            .lines()
+        let kept: Vec<_> = lines(&bytes)
             .filter(|line| parse_line(line).is_some_and(|(key, _)| keep(key.program)))
-            .flat_map(|line| [line, "\n"])
+            .flat_map(|line| [line, b"\n"])
             .collect();
-        if kept.len() == text.len() {
+        let kept = kept.concat();
+        if kept.len() == bytes.len() {
             return;
         }
         if let Err(err) = self.replace_file(&kept) {
@@ -142,18 +170,23 @@ impl ResultCache {
         }
     }
 
-    fn replace_file(&self, text: &str) -> std::io::Result<()> {
+    fn replace_file(&self, contents: &[u8]) -> std::io::Result<()> {
         let folder = self.path.parent().unwrap_or_else(|| Path::new("."));
         let mut file = tempfile::Builder::new().prefix(".results-").tempfile_in(folder)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(contents)?;
         std::fs::set_permissions(file.path(), self.path.metadata()?.permissions())?;
         file.persist(&self.path)?;
         Ok(())
     }
 }
 
+/// The lines as bytes, as a line cut short inside a character is not text, but the others are.
+fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
+    bytes.split(|&byte| byte == b'\n')
+}
+
 /// Lines it cannot read are ignored, as a run cut short may leave half of one.
-fn parse_line(line: &str) -> Option<(Key, Entry)> {
-    let (key, entry): (Key, Entry) = serde_json::from_str(line).ok()?;
-    (key.check.is_some() == matches!(entry, Entry::Checked(_))).then_some((key, entry))
+fn parse_line(line: &[u8]) -> Option<(Key, Measured)> {
+    let (key, measured): (Key, Measured) = serde_json::from_slice(line).ok()?;
+    (key.check.is_some() == matches!(measured.entry, Entry::Checked(_))).then_some((key, measured))
 }

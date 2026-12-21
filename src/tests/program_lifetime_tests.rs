@@ -1,5 +1,5 @@
 use crate::compiler::{Compiler, canonicalize, is_program_source};
-use crate::runner::UNUSED_FILE_LIFETIME;
+use crate::runner::{MARK_INTERVAL, Programs, UNUSED_FILE_LIFETIME};
 use crate::tests::common::{ECHO, HELLO_WORLD, logging_echo, precompile, run_on, runs_logged};
 use crate::{Limits, RunResult, Runner};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use tempfile::TempDir;
 const OTHER: &str = "int main() { return 0; }";
 
 fn source_of(build_folder: &Path, source_code: &str) -> PathBuf {
-    canonicalize(build_folder).unwrap().join(format!("p{}.cpp", Compiler::detect().unwrap().program_hash(source_code)))
+    Compiler::source_path(&canonicalize(build_folder).unwrap(), Compiler::detect().unwrap().program_hash(source_code))
 }
 
 fn exists(source: &Path) -> bool {
@@ -99,19 +99,36 @@ fn a_program_without_its_executable_is_removed() {
 #[test]
 fn other_files_are_left_alone() {
     let dir = TempDir::new().unwrap();
-    let other = dir.path().join("notes.cpp");
-    std::fs::write(&other, "").unwrap();
-    age(&other, UNUSED_FILE_LIFETIME * 2);
+    let others = ["notes.cpp", "p1.cpp", "p1", "p1.exe", "cpprunner-1.cpp", "cpprunner-1"].map(|name| dir.path().join(name));
+    for other in &others {
+        std::fs::write(other, "").unwrap();
+        age(other, UNUSED_FILE_LIFETIME * 2);
+    }
     drop(Runner::new(dir.path()).unwrap());
-    assert!(other.exists());
+    for other in &others {
+        assert!(other.exists(), "{}", other.display());
+    }
 }
 
 #[test]
 fn program_sources_are_recognised_by_name() {
-    for name in ["p0.cpp", "p12345678901234567890.cpp"] {
-        assert!(is_program_source(Path::new(name)), "{name}");
+    for hash in [0, 0xabc, u64::MAX] {
+        let source = Compiler::source_path(Path::new("build"), hash);
+        assert!(is_program_source(&source), "{}", source.display());
+        assert!(!is_program_source(&Compiler::executable_path(&source)));
     }
-    for name in ["p.cpp", "pabc.cpp", "q12.cpp", "p12.exe", "p12", "notes.cpp", "p12.cpp.bak"] {
+    for name in [
+        "p1.cpp",
+        "p12345678901234567890.cpp",
+        "notes.cpp",
+        "cpprunner-.cpp",
+        "cpprunner-1.cpp",
+        "cpprunner-0123456789ABCDEF.cpp",
+        "cpprunner-+123456789abcdef.cpp",
+        "cpprunner-0123456789abcdef0.cpp",
+        "cpprunner-0123456789abcdef.cpp.bak",
+        "0123456789abcdef.cpp",
+    ] {
         assert!(!is_program_source(Path::new(name)), "{name}");
     }
 }
@@ -198,4 +215,25 @@ fn a_long_lived_runner_survives_other_runners_cleaning_up() {
     drop(Runner::new(dir.path()).unwrap());
 
     assert!(matches!(run_on(&runner, HELLO_WORLD, "", Limits::new()), Ok(RunResult::Ok { .. })));
+}
+
+/// Whether running a program again marks it used, by a runner that compiled it long ago.
+fn is_marked_again_after(mark_interval: Duration) -> bool {
+    let dir = TempDir::new().unwrap();
+    let compiler = Compiler::detect().unwrap();
+    let hash = compiler.program_hash(OTHER);
+    let programs = Programs::new(compiler, canonicalize(dir.path()).unwrap(), mark_interval);
+    let (program, _new) = programs.program(hash, OTHER);
+    programs.executable(&program).unwrap();
+    let source = source_of(dir.path(), OTHER);
+    age(&source, UNUSED_FILE_LIFETIME);
+
+    programs.executable(&program).unwrap();
+    source.metadata().unwrap().modified().unwrap().elapsed().unwrap() < Duration::from_secs(3600)
+}
+
+#[test]
+fn a_compiled_program_is_marked_again_once_the_interval_passed() {
+    assert!(is_marked_again_after(Duration::ZERO));
+    assert!(!is_marked_again_after(MARK_INTERVAL));
 }

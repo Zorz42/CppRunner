@@ -4,6 +4,7 @@ use log::{debug, trace};
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -29,14 +30,16 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
     command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     sys::limit(&mut command, limits);
     trace!("Running command: {command:?}");
-    let mut program = match command.spawn() {
+    let mut program = match sys::spawn(&mut command) {
         Ok(program) => program,
         Err(err) if limits.memory_kb.is_some() && sys::is_out_of_memory(&err) => return Ok(RunResult::MemoryLimitExceeded),
         Err(err) => return Err(Error::run_failed(format!("could not start {}: {err}", executable.display()))),
     };
     // None if the wall-clock limit is too far off to represent, which is as good as none.
     let deadline = Instant::now().checked_add(limits.wall_clock());
-    let (stdin, stdout) = (program.stdin.take(), program.stdout.take());
+    let ended = &AtomicBool::new(false);
+    let stdin = program.stdin.take().map(|stdin| sys::until_ended(stdin, ended));
+    let stdout = program.stdout.take().map(|stdout| sys::until_ended(stdout, ended));
 
     // Both pipes are serviced concurrently: one filling up unread would deadlock.
     let (stdout, usage) = std::thread::scope(|scope| {
@@ -45,6 +48,7 @@ pub fn run_executable(executable: &Path, args: &[&Path], input: &str, limits: Li
         }
         let stdout_reader = scope.spawn(move || stdout.map_or_else(|| Ok(Some(Vec::new())), |stdout| read_output(stdout, limits.output_bytes)));
         let usage = sys::wait(&mut program, limits, deadline).inspect_err(|_| drop(program.kill()));
+        ended.store(true, Ordering::Release);
         let stdout = stdout_reader.join().unwrap_or_else(|_panic| Err(std::io::Error::other("the thread reading stdout panicked")));
         (stdout, usage)
     });

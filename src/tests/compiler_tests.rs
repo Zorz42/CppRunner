@@ -99,14 +99,14 @@ fn compile_cached_reuses_the_executable() {
     let build_folder = canonicalize(dir.path()).unwrap();
     let compiler = Compiler::detect().unwrap();
     let first = compiler.compile_cached(&build_folder, HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS).unwrap();
-    let modified = std::fs::metadata(&first.executable).unwrap().modified().unwrap();
+    let modified = std::fs::metadata(&first).unwrap().modified().unwrap();
 
     let second = compiler.compile_cached(&build_folder, HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS).unwrap();
 
-    assert_eq!((&first.source, &first.executable), (&second.source, &second.executable));
-    assert_eq!(std::fs::read_to_string(&first.source).unwrap(), HELLO_WORLD);
-    assert!(stdout_of(&first.executable).contains("Hello, World!"));
-    assert_eq!(std::fs::metadata(&second.executable).unwrap().modified().unwrap(), modified);
+    assert_eq!(first, second);
+    assert_eq!(std::fs::read_to_string(first.with_extension("cpp")).unwrap(), HELLO_WORLD);
+    assert!(stdout_of(&first).contains("Hello, World!"));
+    assert_eq!(std::fs::metadata(&second).unwrap().modified().unwrap(), modified);
     assert_eq!(files_in(dir.path()).len(), 2, "{:?}", files_in(dir.path()));
 }
 
@@ -121,6 +121,16 @@ fn compile_cached_failure_keeps_only_the_source() {
     let files = files_in(dir.path());
     assert_eq!(files.len(), 1, "{files:?}");
     assert_eq!(files[0].extension().unwrap(), "cpp");
+}
+
+#[test]
+#[cfg(unix)]
+fn no_executable_is_left_without_its_source() {
+    let (tools, dir) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    let loses_the_source = crate::tests::common::fake_compiler(tools.path(), "rm \"$(dirname \"$output\")\"/*.cpp\n: > \"$output\"");
+    let result = loses_the_source.compile_cached(&canonicalize(dir.path()).unwrap(), "int main() {}", Runner::DEFAULT_COMPILE_LIMITS);
+    assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
+    assert_eq!(files_in(dir.path()), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -143,11 +153,11 @@ fn runner_reuses_what_another_compiled() {
         .unwrap()
         .compile_cached(&canonicalize(dir.path()).unwrap(), HELLO_WORLD, Runner::DEFAULT_COMPILE_LIMITS)
         .unwrap();
-    let modified = std::fs::metadata(&compiled.executable).unwrap().modified().unwrap();
+    let modified = std::fs::metadata(&compiled).unwrap().modified().unwrap();
 
     Runner::new(dir.path()).unwrap().spawn(HELLO_WORLD, "", crate::Limits::default()).unwrap().wait().unwrap();
 
-    assert_eq!(std::fs::metadata(&compiled.executable).unwrap().modified().unwrap(), modified);
+    assert_eq!(std::fs::metadata(&compiled).unwrap().modified().unwrap(), modified);
     assert_eq!(files_in(dir.path()).into_iter().filter(|file| !file.ends_with("results.cache")).count(), 2);
 }
 
@@ -176,7 +186,7 @@ fn a_compile_over_the_time_limit_is_stopped() {
     let result = Compiler::detect()
         .unwrap()
         .compile_cached(&canonicalize(dir.path()).unwrap(), &macro_bomb(7), Limits::new().with_time_ms(500));
-    let stderr = compile_error(result.map(|compiled| compiled.executable));
+    let stderr = compile_error(result);
     assert!(stderr.contains("limit of 500 ms"), "{stderr}");
     assert!(start.elapsed() < Duration::from_secs(8), "took {:?}", start.elapsed());
     // The compiler's temporary files went to the scratch folder, and went with it.
